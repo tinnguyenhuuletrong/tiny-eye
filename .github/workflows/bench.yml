@@ -39,7 +39,7 @@ jobs:
       - run: make tools # no UI build: the benchmarks don't serve it (build.rs embeds an empty UI)
       # Fails when a report records a broken equality; the artifact still keeps that report.
       - run: make bench-all
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: bench-reports, path: docs/deep-dive/evidence/, retention-days: 90 }
       - name: Open and merge a pull request with the reports
