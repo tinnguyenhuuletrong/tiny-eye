@@ -1,7 +1,12 @@
 name: release
-# On a version tag (v1.2.3): build the container image for amd64 and arm64 and publish it to
-# GitHub Container Registry as ghcr.io/tinnguyenhuuletrong/tiny-eye:<version> and :latest.
-# A manual run (workflow_dispatch) on a branch publishes :<branch> and :sha-<short sha>.
+# On a version tag (v1.2.3):
+#   image     the container image for amd64 and arm64, published to GitHub Container Registry as
+#             ghcr.io/tinnguyenhuuletrong/tiny-eye:<version> and :latest;
+#   binaries  `make dist` on each platform: tiny-eye-<os>-<arch>.tar.gz with the binary (web UI
+#             embedded), the pinned DuckDB extensions next to it, dashboards, LICENSE, README;
+#   github    then a GitHub release with those tarballs and SHA256SUMS (what install.sh downloads).
+# A manual run (workflow_dispatch) on a branch publishes the image as :<branch> and :sha-<short sha>
+# and keeps the tarballs as run artifacts; it creates no release.
 on:
   push:
     tags: ["v*"]
@@ -9,11 +14,13 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v4
@@ -42,3 +49,58 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux builds run on the oldest hosted Ubuntu, so the binary needs glibc 2.35 or newer
+        # (Debian 12, Ubuntu 22.04, RHEL 9 and later). macOS: Apple silicon, macOS 11 or newer.
+        include:
+          - { os: ubuntu-22.04, name: linux-amd64 }
+          - { os: ubuntu-22.04-arm, name: linux-arm64 }
+          - { os: macos-14, name: darwin-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # the exact version in rust-toolchain.toml
+      - uses: actions/setup-node@v7
+        with: { node-version: 20, cache: npm, cache-dependency-path: ui/package-lock.json }
+      # dist-test starts the unpacked tarball from another directory with an empty HOME: it must
+      # load the extensions shipped next to it, serve the UI, take a log line and query it.
+      - run: make dist dist-test
+      - name: The tarball is the one install.sh asks for, and a tag matches the binary's version
+        env:
+          NAME: tiny-eye-${{ matrix.name }}
+        run: |
+          test -f "dist/$NAME.tar.gz"
+          v=$("dist/$NAME/tiny-eye" --version) && echo "$v"
+          case "$GITHUB_REF" in refs/tags/v*) test "$v" = "tiny-eye ${GITHUB_REF_NAME#v}" ;; esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tiny-eye-${{ matrix.name }}
+          path: dist/tiny-eye-${{ matrix.name }}.tar.gz*
+          if-no-files-found: error
+
+  github:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [image, binaries] # a release appears only once the image and every tarball are built
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: SHA256SUMS
+        working-directory: dist
+        run: cat ./*.tar.gz.sha256 > SHA256SUMS && sha256sum -c SHA256SUMS && cat SHA256SUMS
+      # A tag with a suffix (v1.2.0-rc.1) is a pre-release, so /releases/latest (install.sh's
+      # default) keeps pointing at the last full release.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=""; case "$TAG" in *-*) pre="--prerelease" ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes $pre \
+            dist/*.tar.gz dist/SHA256SUMS

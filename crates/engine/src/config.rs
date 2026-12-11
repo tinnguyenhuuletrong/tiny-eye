@@ -11,6 +11,31 @@ use std::time::Duration;
 
 pub const DEFAULT_YAML: &str = include_str!("../../../config/default.yaml");
 const ENV_PREFIX: &str = "TINY_EYE__";
+/// Placeholder in `duckdb.extension_dir` for the directory of the running binary, so a release
+/// tarball finds the extensions shipped next to it from any working directory.
+const EXE_DIR: &str = "{exe_dir}";
+
+/// The directory of the running binary, symlinks resolved (a link in `~/.local/bin` still finds
+/// the files next to the real binary); `.` if it cannot be told.
+fn exe_dir() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.display().to_string()))
+        .unwrap_or_else(|| ".".into())
+}
+
+/// `{exe_dir}` → the binary's directory. Only the built-in default may fall back to DuckDB's own
+/// install when its directory is missing (a `cargo build` binary has no `duckdb_ext/` beside it);
+/// a path the operator set is kept, so a typo fails at start instead of downloading extensions.
+fn resolve_extension_dir(raw: &str, is_default: bool) -> String {
+    let dir = raw.replace(EXE_DIR, &exe_dir());
+    if is_default && !std::path::Path::new(&dir).is_dir() {
+        tracing::warn!("no extensions at {dir:?} (the default, next to the binary): DuckDB installs them from the network instead");
+        return String::new();
+    }
+    dir
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -101,7 +126,9 @@ pub struct Catalog {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DuckDb {
-    /// `<dir>/<duckdb version>/<platform>/*.duckdb_extension`; empty = auto-install.
+    /// `<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` stands for the directory
+    /// of the running binary. Empty = auto-install; so is the default when its directory is
+    /// missing. A directory set in config must exist.
     pub extension_dir: String,
     pub threads: usize,
     pub memory_limit: String,
@@ -450,7 +477,9 @@ impl Config {
                 node.insert(Value::String(key.into()), d.clone());
             }
         }
-        let cfg: Config = serde_norway::from_value(v).context("invalid configuration")?;
+        let mut cfg: Config = serde_norway::from_value(v).context("invalid configuration")?;
+        let default_ext = defaults.get("duckdb").and_then(|d| d.get("extension_dir")).and_then(Value::as_str);
+        cfg.duckdb.extension_dir = resolve_extension_dir(&cfg.duckdb.extension_dir, default_ext == Some(cfg.duckdb.extension_dir.as_str()));
         cfg.check()?;
         Ok(cfg)
     }
@@ -596,6 +625,32 @@ mod tests {
         assert_eq!(c.node.id, "n7");
         assert_eq!(c.query.workers, 8);
         assert_eq!(c.node.region, "local", "untouched keys keep defaults");
+    }
+
+    #[test]
+    fn exe_dir_placeholder_is_the_binary_directory() {
+        let dir = std::env::current_exe().and_then(std::fs::canonicalize).expect("exe").parent().expect("dir").display().to_string();
+        assert_eq!(
+            resolve_extension_dir("{exe_dir}/duckdb_ext", false),
+            format!("{dir}/duckdb_ext"),
+            "the placeholder is the binary's directory"
+        );
+        // The test binary has no duckdb_ext/ beside it: the default falls back to auto-install...
+        assert_eq!(Config::from_layers(None, &[]).expect("defaults").duckdb.extension_dir, "", "a missing default falls back");
+        // ...but the same missing directory set by the operator is kept, so start fails on it.
+        let env = [("TINY_EYE__DUCKDB__EXTENSION_DIR".to_string(), "{exe_dir}/duckdb_ext/".to_string())];
+        assert_eq!(
+            Config::from_layers(None, &env).expect("env").duckdb.extension_dir,
+            format!("{dir}/duckdb_ext/"),
+            "an operator's path is never dropped"
+        );
+        let c = Config::from_layers(Some("duckdb: { extension_dir: /no/such/dir }\n"), &[]).expect("cfg");
+        assert_eq!(c.duckdb.extension_dir, "/no/such/dir");
+        let c = Config::from_layers(Some("duckdb: { extension_dir: .tools/duckdb_ext }\n"), &[]).expect("cfg");
+        assert_eq!(c.duckdb.extension_dir, ".tools/duckdb_ext", "a path without the placeholder is kept as written");
+        let env = [("TINY_EYE__DUCKDB__EXTENSION_DIR".to_string(), "{exe_dir}/../ext".to_string())];
+        let c = Config::from_layers(None, &env).expect("env");
+        assert_eq!(c.duckdb.extension_dir, format!("{dir}/../ext"), "the placeholder works from the environment too");
     }
 
     #[test]

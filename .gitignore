@@ -2,6 +2,7 @@
 /.tools
 /.state
 /data
+/dist
 .DS_Store
 *.log
 /.state-server.log

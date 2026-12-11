@@ -83,7 +83,7 @@ The S3 keys apply only when `storage.url` starts with `s3://`. DuckDB reads S3 o
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `duckdb.extension_dir` | string | `""` | Directory laid out as `<dir>/<duckdb version>/<platform>/*.duckdb_extension`. When set, auto-install and auto-load are turned off and `icu`, `ducklake` and `httpfs` are loaded from it. Empty = DuckDB's default location (`~/.duckdb/extensions`) with auto-install. |
+| `duckdb.extension_dir` | string | `{exe_dir}/duckdb_ext` | Directory laid out as `<dir>/<duckdb version>/<platform>/*.duckdb_extension`. `{exe_dir}` is replaced by the directory of the running binary (symlinks resolved), where a release tarball ships the extensions. When the directory exists, auto-install and auto-load are turned off and `icu`, `ducklake` and `httpfs` are loaded from it. Empty = DuckDB's default location (`~/.duckdb/extensions`) with auto-install, which needs network access. The default falls back to that when its directory is missing (logged as a warning); a directory you set must exist, or start fails. |
 | `duckdb.threads` | integer > 0 | `4` | DuckDB worker threads. |
 | `duckdb.memory_limit` | string | `4GB` | DuckDB memory limit. |
 

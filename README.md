@@ -74,7 +74,25 @@ The answer is the same as the raw query's. Details:
 
 ## Quick start
 
-Needs Rust through [rustup](https://rustup.rs) (the repository pins the version; `rustup install` installs it), a C/C++ compiler, Node.js 20+ (web UI), Bun 1.x (the examples) and Docker (only for `make demo-load` and the S3 benchmarks).
+Install the latest release and start a node. Prebuilt for Linux (x86_64, arm64) and macOS on
+Apple silicon, with the web UI and the DuckDB extensions bundled: no Rust, no Node.js, no
+downloads at start.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh
+cd ~/.tiny-eye && ./tiny-eye     # web UI at http://127.0.0.1:7070, data in ~/.tiny-eye/data
+```
+
+Or run the container image (amd64 and arm64):
+
+```bash
+docker run -p 7070:7070 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+```
+
+The [quickstart](docs/getting-started/quickstart.md) sends a metric, a trace and a log line and
+queries them; [Installation](docs/getting-started/installation.mdx) has the options.
+
+**Try the demo shop.** From a clone, with Rust through [rustup](https://rustup.rs) (the repository pins the version; `rustup install` installs it), a C/C++ compiler, Node.js 20+ (web UI), Bun 1.x (the examples) and Docker (only for `make demo-load` and the S3 benchmarks):
 
 ```bash
 git clone https://github.com/tinnguyenhuuletrong/tiny-eye && cd tiny-eye
@@ -112,7 +130,7 @@ curl -s localhost:7070/api/v1/query -d '{
 **Connect an AI agent.** The binary is also an MCP server:
 
 ```bash
-claude mcp add tiny-eye -- "$PWD/target/release/tiny-eye" mcp --url http://127.0.0.1:7070
+claude mcp add tiny-eye -- ~/.tiny-eye/tiny-eye mcp --url http://127.0.0.1:7070   # from a clone: "$PWD/target/release/tiny-eye"
 ```
 
 Then ask "which route has the worst p99 right now, and why?". Setup for other clients:
@@ -124,13 +142,6 @@ metrics agent for this computer, builds its dashboard in tiny-eye, then finds an
 process ([guide](docs/examples/assistant-machine.md)):
 
 <img src="docs/assets/assistant-machine.gif" alt="tiny-assistant on the left builds a dashboard in tiny-eye on the right, then finds and stops runaway processes" width="100%">
-
-**Run it in a container.**
-
-```bash
-make docker
-docker run -p 7070:7070 -v tiny-eye-data:/data tiny-eye:dev
-```
 
 
 ## Documentation
@@ -151,7 +162,8 @@ The full docs are at **[tinnguyenhuuletrong.github.io/tiny-eye](https://tinnguye
 (protobuf and JSON), Loki JSON push; WAL durability with replay; flush, checkpoint, compaction and
 retention; TQS 3 with Prometheus staleness semantics; YAML dashboards with save from the UI and
 materialized panels; the web UI; MCP; bearer-token scopes; self-metrics; a fleet of nodes sharing
-one bucket and querying each other's data.
+one bucket and querying each other's data; prebuilt binaries and a container image on every
+release.
 
 **Not built yet:** separate buckets per region, OTLP gRPC, Loki protobuf push, alerting, a
 Grafana data source, native histograms, span events and links. Full list:
@@ -183,6 +195,7 @@ reports; each new report opens with a run block (date, commit, machine, link to 
 ```bash
 make tools     # once: pinned DuckDB extensions + Prometheus (for the tests) into .tools/
 make run       # build the UI and the binary (only what changed), serve 127.0.0.1:7070 with config/dev.yaml
+make dist      # the release tarball for this machine (what install.sh downloads); make dist-test starts it offline
 make fmt lint test
 make check     # everything CI runs: UI build, lint, examples lint, tests (incl. end-to-end), conformance, docs
 make bench-all # every benchmark (needs Docker for MinIO); reports into docs/deep-dive/evidence/

@@ -14,8 +14,8 @@ pub struct S3Secret {
 
 #[derive(Clone, Debug)]
 pub struct DuckSettings {
-    /// Directory laid out as `<dir>/<duckdb version>/<platform>/*.duckdb_extension`; empty =
-    /// DuckDB's default directory with auto-install.
+    /// Directory laid out as `<dir>/<duckdb version>/<platform>/*.duckdb_extension`; empty, or a
+    /// directory that does not exist (logged), = DuckDB's default directory with auto-install.
     pub extension_dir: String,
     pub threads: usize,
     pub memory_limit: String,
@@ -30,18 +30,28 @@ impl Default for DuckSettings {
 /// An in-memory DuckDB database with icu (DuckLake needs TIMESTAMPTZ math) + ducklake + httpfs.
 pub fn open(s: &DuckSettings) -> Result<Connection> {
     let mut cfg = Config::default().threads(s.threads as i64)?.max_memory(&s.memory_limit)?;
-    if !s.extension_dir.is_empty() {
+    // Empty = DuckDB's own install (the config loader also empties a missing default). A directory
+    // that was set must exist: extensions are shipped, never installed at run time (D12).
+    let dir = s.extension_dir.as_str();
+    if !dir.is_empty() && !std::path::Path::new(dir).is_dir() {
+        anyhow::bail!(
+            "duckdb.extension_dir {dir:?} does not exist: point it at the directory holding <duckdb version>/<platform>/, or set it to \"\" to install extensions from the network"
+        );
+    }
+    if !dir.is_empty() {
         cfg = cfg
-            .with("extension_directory", &s.extension_dir)?
+            .with("extension_directory", dir)?
             .with("autoinstall_known_extensions", "false")?
             .with("autoload_known_extensions", "false")?;
     }
     let conn = Connection::open_in_memory_with_flags(cfg)?;
     for ext in ["icu", "ducklake", "httpfs"] {
-        if s.extension_dir.is_empty() {
-            conn.execute_batch(&format!("INSTALL {ext}")).with_context(|| format!("INSTALL {ext}"))?;
+        if dir.is_empty() {
+            conn.execute_batch(&format!("INSTALL {ext}")).with_context(|| {
+                format!("INSTALL {ext} (needs network access; or set duckdb.extension_dir, `make ext` fills .tools/duckdb_ext)")
+            })?;
         }
-        conn.execute_batch(&format!("LOAD {ext}")).with_context(|| format!("LOAD {ext} from {:?} (run `make tools`)", s.extension_dir))?;
+        conn.execute_batch(&format!("LOAD {ext}")).with_context(|| format!("LOAD {ext} from {dir:?} (run `make tools`)"))?;
     }
     conn.execute_batch("SET enable_external_file_cache = true; SET parquet_metadata_cache = true;")?;
     Ok(conn)
