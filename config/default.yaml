@@ -20,6 +20,8 @@ server:
   listen: 127.0.0.1:7070
   # OTLP over gRPC (what most OpenTelemetry SDKs and Collectors send by default).
   # ":4317" = the host of `listen`, port 4317; "host:port" to choose; "" = no gRPC listener.
+  # If this default port is taken (e.g. by a local OTel Collector), the node starts without gRPC
+  # and logs a warning; a port you set must be free.
   otlp_grpc_listen: ":4317"
 
 storage:
@@ -55,7 +57,7 @@ ingest:
   flush_interval: 60s       # ...or this age
   max_sample_age: 1h        # reject samples older than this
   max_sample_future: 10m    # reject samples further ahead than this
-  arena_limit: 1GB          # 429 / RESOURCE_EXHAUSTED above this many buffered bytes
+  arena_limit: 1GB          # 429 (HTTP) / UNAVAILABLE (gRPC) above this many buffered bytes
   row_group_rows: 122880
 
 coordinator:

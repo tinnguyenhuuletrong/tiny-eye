@@ -28,8 +28,9 @@ make demo-load             # terminal 3: k6 for 3 minutes (DURATION=10m make dem
 ./examples/demo/check-transports.sh   # both OTLP transports delivered spans, logs and metrics
 ```
 
-shop-api exports over OTLP/gRPC and payments over OTLP/HTTP (`app/launch.ts`); set
-`OTEL_EXPORTER_OTLP_PROTOCOL=grpc` or `http/protobuf` to send both over one.
+shop-api exports over OTLP/gRPC and payments over OTLP/HTTP (`app/launch.ts`). If you set
+`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`), both
+use your settings, over one transport.
 
 Data appears within seconds: rows are queryable as soon as they are acknowledged (the hot tail),
 and are flushed to Parquet every 15 s in this config. Check the engine's own counters with

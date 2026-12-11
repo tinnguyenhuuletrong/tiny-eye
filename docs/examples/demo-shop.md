@@ -23,9 +23,9 @@ OpenTelemetry JS SDK. Bun's HTTP server does not go through `node:http`, so noth
 auto-instrumented: the file emits its own server and client spans, propagates the trace context
 between the two services, and records the `http.server.request.duration` metric. The two services use the two OTLP
 transports: `shop-api` exports over gRPC (port 4317) and `payments` over HTTP protobuf (port
-7070), so one checkout trace joins spans that arrived both ways. Set
-`OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`) before `make demo-app` to send both over
-one transport. The shop has realistic trouble built in:
+7070), so one checkout trace joins spans that arrived both ways. If you set
+`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`) before
+`make demo-app`, both services use your settings, over one transport. The shop has realistic trouble built in:
 
 - search is sometimes slow;
 - about 6 % of card authorizations hit a 1.5 to 2.7 s provider stall, and half of those time out,

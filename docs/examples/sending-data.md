@@ -23,8 +23,8 @@ could not be decoded (the response text says why). `429` means the ingest arena 
 token with the `ingest` scope (see [Security](../deep-dive/security.md)).
 
 Over gRPC the same outcomes are status codes, as the OTLP specification asks: `OK` (with
-`partial_success` counting the points that were skipped, such as delta sums), `RESOURCE_EXHAUSTED`
-when the arena is full (retry later), `UNAUTHENTICATED` without a known token and
+`partial_success` counting the points that were skipped, such as delta sums), `UNAVAILABLE`
+when the arena is full (exporters retry it with backoff), `UNAUTHENTICATED` without a known token and
 `PERMISSION_DENIED` for a token without `ingest`. A message that does not decode is refused by
 the gRPC layer with `INTERNAL`, as gRPC prescribes for parse errors.
 

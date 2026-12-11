@@ -27,10 +27,15 @@ const TRACE_ID: [u8; 16] = [0x5b, 0x8e, 0xff, 0xf7, 0x98, 0x03, 0x81, 0x03, 0xd2
 
 /// A node with an OTLP/gRPC listener on a free port; returns the node and the gRPC URL.
 async fn start(dir: &std::path::Path, tokens: &[(&str, Scope)]) -> (Arc<Node>, String) {
+    start_with(dir, tokens, "").await
+}
+
+/// [`start`] with extra `ingest` keys (YAML flow mapping entries).
+async fn start_with(dir: &std::path::Path, tokens: &[(&str, Scope)], extra: &str) -> (Arc<Node>, String) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let d = dir.display();
     let yaml = format!(
-        "duckdb: {{ extension_dir: {} }}\nstorage: {{ url: {d}/o }}\ncatalog: {{ url: {d}/c.ducklake }}\ningest: {{ wal_dir: {d}/w }}\nfleet: {{ dir: {d}/fleet }}\nmaterialize: {{ path: {d}/mat.duckdb }}\ndashboards: {{ dir: {d}/dash }}\n",
+        "duckdb: {{ extension_dir: {} }}\nstorage: {{ url: {d}/o }}\ncatalog: {{ url: {d}/c.ducklake }}\ningest: {{ wal_dir: {d}/w, {extra} }}\nfleet: {{ dir: {d}/fleet }}\nmaterialize: {{ path: {d}/mat.duckdb }}\ndashboards: {{ dir: {d}/dash }}\n",
         root.join(".tools/duckdb_ext").display(),
     );
     let node = Node::open(Config::from_layers(Some(&yaml), &[]).unwrap()).await.unwrap();
@@ -179,4 +184,14 @@ async fn tokens_map_to_grpc_statuses() {
     assert_eq!(send(Some("q-token")).await, Err(Code::PermissionDenied), "query scope cannot ingest");
     assert_eq!(send(Some("i-token")).await, Ok(()));
     assert_eq!(send(Some("a-token")).await, Ok(()), "admin grants every scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_arena_is_unavailable_which_exporters_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_node, url) = start_with(dir.path(), &[], "arena_limit: 1B").await;
+    let err = LogsServiceClient::connect(url).await.unwrap().export(logs(now_ns())).await.unwrap_err();
+    // RESOURCE_EXHAUSTED without RetryInfo would make OTel exporters drop the batch for good.
+    assert_eq!(err.code(), Code::Unavailable, "{err:?}");
+    assert!(err.message().contains("retry later"));
 }

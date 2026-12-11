@@ -3,7 +3,8 @@
 //! row conversion as OTLP/HTTP ([`receivers::metrics_rows`] and friends) and the same admission
 //! as every other receiver ([`engine::Node::ingest`]), so the two transports store identical rows.
 //!
-//! Status codes follow the OTLP specification: a full arena is `RESOURCE_EXHAUSTED` (retryable),
+//! Status codes follow the OTLP specification: a full arena is `UNAVAILABLE`, which exporters
+//! always retry with backoff (`RESOURCE_EXHAUSTED` is retried only with a RetryInfo detail),
 //! anything else the node failed at is `INTERNAL`, a missing or unknown token `UNAUTHENTICATED`
 //! and a token without the `ingest` scope `PERMISSION_DENIED`. Points skipped on purpose (delta
 //! temporality, exponential histograms) are reported in `partial_success`.
@@ -32,7 +33,7 @@ impl Otlp {
     async fn admit(&self, rows: Rows) -> Result<(), Status> {
         match self.0.node.ingest(rows).await {
             Ok(()) => Ok(()),
-            Err(IngestError::Overloaded) => Err(Status::resource_exhausted("ingest arena full; retry later")),
+            Err(IngestError::Overloaded) => Err(Status::unavailable("ingest arena full; retry later")),
             Err(e) => Err(Status::internal(e.to_string())),
         }
     }
@@ -91,11 +92,11 @@ async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response 
     status.into_http::<axum::body::Body>().into_response()
 }
 
-/// The OTLP/gRPC app: three services, gzip accepted, the same body limit as OTLP/HTTP's
-/// decompressed limit, and token auth.
+/// The OTLP/gRPC app: three services, gzip accepted, a message limit equal to the HTTP body
+/// limit, and token auth.
 pub fn app(state: AppState) -> axum::Router {
     let svc = Otlp(state.clone());
-    let max = receivers::MAX_DECOMPRESSED;
+    let max = crate::BODY_LIMIT;
     tonic::service::Routes::new(
         MetricsServiceServer::new(svc.clone()).accept_compressed(CompressionEncoding::Gzip).max_decoding_message_size(max),
     )

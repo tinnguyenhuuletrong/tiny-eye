@@ -151,11 +151,23 @@ async fn main() -> Result<()> {
     // file the running node uses.
     let listener =
         tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("binding {listen} (is another tiny-eye running?)"))?;
-    let grpc_listen = cfg.server.otlp_grpc_addr();
+    let mut grpc_listen = cfg.server.otlp_grpc_addr();
     let grpc_listener = match &grpc_listen {
-        Some(addr) => Some(tokio::net::TcpListener::bind(addr).await.with_context(|| {
-            format!("binding {addr} for OTLP/gRPC (is another tiny-eye running? set server.otlp_grpc_listen, \"\" turns it off)")
-        })?),
+        Some(addr) => match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => Some(l),
+            // gRPC is on by default; the default port is often taken already (a local OTel
+            // Collector receiving gRPC). Start without it rather than refuse to start.
+            Err(e) if cfg.server.otlp_grpc_listen == Config::from_layers(None, &[])?.server.otlp_grpc_listen => {
+                tracing::warn!(
+                    "OTLP/gRPC is off: binding {addr} failed ({e}); set server.otlp_grpc_listen to a free port, or \"\" to silence this"
+                );
+                grpc_listen = None;
+                None
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("binding {addr} for OTLP/gRPC (server.otlp_grpc_listen; \"\" turns it off)"));
+            }
+        },
         None => None,
     };
     let node = Node::open(cfg).await?;

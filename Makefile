@@ -151,7 +151,7 @@ DIST_URL := http://127.0.0.1:17070
 dist-test: ## Start the make dist tarball unpacked in a scratch dir (no .tools, no extension download): UI, ingest, query
 	@set -euo pipefail; tmp=$$(mktemp -d); pid=""; trap 'if [ -n "$$pid" ]; then kill $$pid; wait $$pid || true; fi; rm -rf "$$tmp"' EXIT; \
 	tar xzf dist/$(DIST_NAME).tar.gz -C "$$tmp"; mkdir "$$tmp/run"; cd "$$tmp/run"; \
-	HOME="$$tmp" TINY_EYE__SERVER__LISTEN=$(subst http://,,$(DIST_URL)) "$$tmp/$(DIST_NAME)/tiny-eye" > node.log 2>&1 & pid=$$!; \
+	HOME="$$tmp" TINY_EYE__SERVER__LISTEN=$(subst http://,,$(DIST_URL)) TINY_EYE__SERVER__OTLP_GRPC_LISTEN= "$$tmp/$(DIST_NAME)/tiny-eye" > node.log 2>&1 & pid=$$!; \
 	for i in $$(seq 1 120); do curl -sf $(DIST_URL)/healthz >/dev/null && break; kill -0 $$pid || { cat node.log; exit 1; }; sleep 0.5; done; \
 	curl -sf $(DIST_URL)/healthz >/dev/null || { cat node.log; exit 1; }; \
 	if grep -q "no extensions at\|extension_dir.*does not exist" node.log || [ -e "$$tmp/.duckdb/extensions" ]; then cat node.log; echo "FAIL: extensions not loaded from next to the binary"; exit 1; fi; \

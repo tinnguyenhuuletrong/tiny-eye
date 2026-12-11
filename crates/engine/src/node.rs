@@ -50,7 +50,7 @@ impl Rows {
 
 #[derive(Debug)]
 pub enum IngestError {
-    /// Arena above `ingest.arena_limit`: HTTP 429 / gRPC RESOURCE_EXHAUSTED.
+    /// Arena above `ingest.arena_limit`: HTTP 429 / gRPC UNAVAILABLE (both retried by exporters).
     Overloaded,
     Internal(anyhow::Error),
 }

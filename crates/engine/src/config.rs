@@ -174,7 +174,7 @@ pub struct Ingest {
     pub max_sample_age: Dur,
     /// Samples further ahead than this are rejected.
     pub max_sample_future: Dur,
-    /// Above this many buffered bytes ingest answers 429 / RESOURCE_EXHAUSTED.
+    /// Above this many buffered bytes ingest answers 429 (HTTP) / UNAVAILABLE (gRPC).
     pub arena_limit: ByteSize,
     /// Parquet row-group size.
     pub row_group_rows: usize,
