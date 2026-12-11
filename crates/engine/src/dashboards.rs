@@ -138,6 +138,21 @@ fn yaml_files(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// The file in `dir` holding dashboard `id`: its path, text and dashboard.
+fn on_disk(dir: &Path, id: &str) -> Option<(PathBuf, String, Dashboard)> {
+    yaml_files(dir).into_iter().find_map(|p| {
+        let text = std::fs::read_to_string(&p).ok()?;
+        let d = serde_norway::from_str::<Dashboard>(&text).ok().filter(|x| x.id == id)?;
+        Some((p, text, d))
+    })
+}
+
+/// Dashboard `id` as its file in `dir` has it now (a file may have been added or edited since
+/// the start, e.g. by `git pull`).
+pub fn read(dir: &str, id: &str) -> Option<Dashboard> {
+    on_disk(Path::new(dir), id).map(|(_, _, d)| d)
+}
+
 /// Load every dashboard in `dir` (missing dir = none). A dashboard that does not validate stops
 /// the load with its file and problems.
 pub fn load(dir: &str) -> Result<Vec<Dashboard>> {
@@ -177,14 +192,7 @@ pub fn save(dir: &str, d: &Dashboard) -> Result<PathBuf, SaveError> {
     }
     let dir = Path::new(dir);
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display())).map_err(SaveError::Io)?;
-    let mut existing = None;
-    for p in yaml_files(dir) {
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
-        if serde_norway::from_str::<Dashboard>(&text).is_ok_and(|x| x.id == d.id) {
-            existing = Some((p, text));
-            break;
-        }
-    }
+    let existing = on_disk(dir, &d.id).map(|(p, text, _)| (p, text));
     // Keep the file's own leading comment block (its `$schema` line, notes for readers); a new
     // file gets a short header.
     let (path, header) = match existing {

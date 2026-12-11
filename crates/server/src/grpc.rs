@@ -77,10 +77,9 @@ impl LogsService for Otlp {
 async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok());
     let status = match st.caller(header) {
-        crate::Caller::AuthOff => return next.run(req).await,
+        c if c.allows(Scope::Ingest) => return next.run(req).await,
         crate::Caller::Unknown => Status::unauthenticated("missing or unknown bearer token"),
-        crate::Caller::Known(s) if s.contains(&Scope::Ingest) || s.contains(&Scope::Admin) => return next.run(req).await,
-        crate::Caller::Known(_) => Status::permission_denied("this token lacks the ingest scope"),
+        _ => Status::permission_denied("this token lacks the ingest scope"),
     };
     status.into_http::<axum::body::Body>().into_response()
 }

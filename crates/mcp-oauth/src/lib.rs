@@ -204,7 +204,13 @@ fn pkce_ok(verifier: &str, challenge: &str) -> bool {
 /// A redirect URI a public client may register: `https://`, `http://` on a loopback host, or a
 /// private-use scheme of a native app (`cursor://…`), never a script or local-file scheme.
 fn redirect_uri_ok(uri: &str) -> bool {
-    if uri.len() > 2000 || uri.contains('#') || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if uri.len() > 2000 || uri.contains('#') || uri.contains('\\') || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    // No userinfo: `http://localhost:1@evil.example/` is a request to evil.example.
+    if let Some((_, rest)) = uri.split_once("://")
+        && rest.split(['/', '?']).next().unwrap_or_default().contains('@')
+    {
         return false;
     }
     let Some((scheme, rest)) = uri.split_once(':') else { return false };
@@ -384,10 +390,16 @@ impl<P: IdentityProvider> OAuth<P> {
             let mut live = s.lock();
             Self::prune(&mut live, now);
             if live.saved.clients.len() >= MAX_CLIENTS {
-                // Make room: the least recently used client without a live grant.
+                // Make room: the least recently used client with no live grant, idle long enough
+                // that it is not in the middle of a sign-in.
                 let held: std::collections::HashSet<&String> = live.saved.refresh.values().map(|r| &r.grant.client_id).collect();
-                let idle =
-                    live.saved.clients.iter().filter(|(k, _)| !held.contains(k)).min_by_key(|(_, c)| c.last_used_s).map(|(k, _)| k.clone());
+                let idle = live
+                    .saved
+                    .clients
+                    .iter()
+                    .filter(|(k, c)| !held.contains(k) && c.last_used_s + LOGIN_TTL_S < now)
+                    .min_by_key(|(_, c)| c.last_used_s)
+                    .map(|(k, _)| k.clone());
                 match idle {
                     Some(k) => {
                         live.saved.clients.remove(&k);
@@ -435,7 +447,11 @@ impl<P: IdentityProvider> OAuth<P> {
         let (Some(client_id), Some(redirect_uri)) = (get("client_id"), get("redirect_uri")) else {
             return page::error(&s.settings.service_name, "This sign-in link is incomplete (client_id and redirect_uri are required).");
         };
-        let client = s.lock().saved.clients.get(client_id).cloned();
+        // Touched, so a client in the middle of a sign-in is never the one evicted.
+        let client = s.lock().saved.clients.get_mut(client_id).map(|c| {
+            c.last_used_s = now_s();
+            c.clone()
+        });
         let Some(client) = client else {
             return page::error(&s.settings.service_name, "This application is not registered here. Add the connector again.");
         };
@@ -477,7 +493,10 @@ impl<P: IdentityProvider> OAuth<P> {
             let mut live = s.lock();
             Self::prune(&mut live, now_s());
             if live.logins.len() >= MAX_LOGINS {
-                return page::error(&s.settings.service_name, "Too many sign-ins are in progress. Try again in a few minutes.");
+                // A flood of abandoned sign-ins must not block new ones: drop the oldest.
+                if let Some(oldest) = live.logins.iter().min_by_key(|(_, l)| l.expires_s).map(|(k, _)| k.clone()) {
+                    live.logins.remove(&oldest);
+                }
             }
             live.logins.insert(login_id.clone(), login.clone());
         }
@@ -505,26 +524,37 @@ impl<P: IdentityProvider> OAuth<P> {
     /// `GET /oauth/callback`: an upstream identity provider returning (`state` = login id).
     async fn callback(State(s): State<Arc<Self>>, Query(q): Query<HashMap<String, String>>) -> Response {
         let login_id = q.get("state").cloned().unwrap_or_default();
+        // Only a provider that redirects comes back here; a form login (a password) never takes
+        // its input from a URL, where proxies log it.
+        if matches!(s.provider.begin(&login_id), Begin::Form(_)) {
+            return page::error(&s.settings.service_name, "This sign-in does not use a callback.");
+        }
         s.finish(&login_id, &q).await
     }
 
     /// Signs the person in through the provider and sends the client a code.
     async fn finish(&self, login_id: &str, input: &HashMap<String, String>) -> Response {
-        let login = self.lock().logins.get(login_id).cloned();
-        let Some(login) = login else {
-            return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application.");
+        // The attempt counts before the (slow) check, so parallel posts cannot exceed the limit.
+        let login = {
+            let mut live = self.lock();
+            match live.logins.get_mut(login_id) {
+                Some(l) if l.attempts >= LOGIN_ATTEMPTS => {
+                    live.logins.remove(login_id);
+                    return page::error(&self.settings.service_name, "Too many failed attempts. Start again from the application.");
+                }
+                Some(l) => {
+                    l.attempts += 1;
+                    l.clone()
+                }
+                None => return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application."),
+            }
         };
         let principal = match self.provider.finish(input).await {
             Ok(p) => p,
             Err(message) => {
-                let mut live = self.lock();
-                let Some(l) = live.logins.get_mut(login_id) else {
+                let live = self.lock();
+                if !live.logins.contains_key(login_id) {
                     return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application.");
-                };
-                l.attempts += 1;
-                if l.attempts >= LOGIN_ATTEMPTS {
-                    live.logins.remove(login_id);
-                    return page::error(&self.settings.service_name, "Too many failed attempts. Start again from the application.");
                 }
                 let client = live.saved.clients.get(&login.client_id).map(|c| c.name.clone()).unwrap_or_default();
                 drop(live);
@@ -567,17 +597,15 @@ impl<P: IdentityProvider> OAuth<P> {
     }
 
     /// Issues an access and a refresh token for `grant` (a new family member).
-    fn issue(&self, live: &mut Live, principal: Principal, client_id: &str, family: &str) -> Response {
+    /// The sign-in (grant family) ends at `grant_end_s`: it lasts `refresh_ttl` from the sign-in,
+    /// and refreshing does not extend it.
+    fn issue(&self, live: &mut Live, principal: Principal, client_id: &str, family: &str, grant_end_s: u64) -> Response {
         let now = now_s();
         let (access, refresh) = (random(), random());
-        let grant = |ttl: Duration| Grant {
-            principal: principal.clone(),
-            client_id: client_id.into(),
-            family: family.into(),
-            expires_s: now + ttl.as_secs(),
-        };
-        live.access.insert(sha256(&access), grant(self.settings.access_ttl));
-        live.saved.refresh.insert(sha256(&refresh), RefreshToken { grant: grant(self.settings.refresh_ttl), used: false });
+        let grant = |expires_s: u64| Grant { principal: principal.clone(), client_id: client_id.into(), family: family.into(), expires_s };
+        let access_end = (now + self.settings.access_ttl.as_secs()).min(grant_end_s);
+        live.access.insert(sha256(&access), grant(access_end));
+        live.saved.refresh.insert(sha256(&refresh), RefreshToken { grant: grant(grant_end_s), used: false });
         if let Some(c) = live.saved.clients.get_mut(client_id) {
             c.last_used_s = now;
         }
@@ -587,7 +615,7 @@ impl<P: IdentityProvider> OAuth<P> {
             Json(json!({
                 "access_token": access,
                 "token_type": "Bearer",
-                "expires_in": self.settings.access_ttl.as_secs(),
+                "expires_in": access_end.saturating_sub(now),
                 "refresh_token": refresh,
                 "scope": principal.scopes.join(" "),
             })),
@@ -627,8 +655,8 @@ impl<P: IdentityProvider> OAuth<P> {
                 {
                     return oauth_error(StatusCode::BAD_REQUEST, "invalid_target", "unknown resource");
                 }
-                let family = random();
-                s.issue(&mut live, code.principal, client_id, &family)
+                let (family, end) = (random(), now_s() + s.settings.refresh_ttl.as_secs());
+                s.issue(&mut live, code.principal, client_id, &family, end)
             }
             "refresh_token" => {
                 let key = sha256(get("refresh_token"));
@@ -657,8 +685,8 @@ impl<P: IdentityProvider> OAuth<P> {
                 if let Some(r) = live.saved.refresh.get_mut(&key) {
                     r.used = true;
                 }
-                // The new refresh token keeps the grant's absolute expiry window per issue.
-                s.issue(&mut live, Principal { subject: now.subject, scopes }, client_id, &old.grant.family)
+                // The new tokens end when the sign-in does.
+                s.issue(&mut live, Principal { subject: now.subject, scopes }, client_id, &old.grant.family, old.grant.expires_s)
             }
             "" => oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "grant_type is required"),
             g => oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", &format!("{g:?}")),
@@ -731,6 +759,9 @@ mod tests {
             "data:text/html,hi",
             "file:///etc/passwd",
             "https://x.example/cb#frag",
+            "http://localhost:1@evil.example/cb",
+            "https://claude.ai@evil.example/cb",
+            "http://localhost\\@evil.example/cb",
             "https://x.example/ cb",
             "noscheme",
             "https:",

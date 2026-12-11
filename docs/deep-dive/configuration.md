@@ -148,7 +148,7 @@ Nodes that share `storage.url` find each other there and answer queries over all
 | `auth.oauth.accounts[].password_hash` | Argon2 PHC string | none | From `tiny-eye hash-password`; never the password. |
 | `auth.oauth.accounts[].scopes` | list of `query`, `admin` | none | What a sign-in may grant (`ingest` is never granted). |
 | `auth.oauth.access_token_ttl` | duration | `1h` | Lifetime of an access token. |
-| `auth.oauth.refresh_token_ttl` | duration | `30d` | Lifetime of a refresh token; each use returns a new one. |
+| `auth.oauth.refresh_token_ttl` | duration | `30d` | How long a sign-in lasts. Refresh tokens rotate on every use but do not extend it; then the person signs in again. |
 | `auth.oauth.store` | path or `""` | `./data/oauth.json` | Registered clients and refresh tokens (hashed, mode 0600); `""` keeps them in memory, so connectors sign in again after a restart. |
 
 ```yaml

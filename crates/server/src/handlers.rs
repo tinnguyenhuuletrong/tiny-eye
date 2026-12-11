@@ -193,7 +193,12 @@ async fn persist(
     let (ds, node) = (st.dashboards.clone(), st.node.clone());
     let saved = tokio::task::spawn_blocking(move || -> Result<(engine::dashboards::Dashboard, std::path::PathBuf), SaveError> {
         let mut ds = ds.write().unwrap_or_else(|e| e.into_inner());
-        let d = next(ds.iter().find(|x| x.id == id));
+        // Not loaded at start: its file may have appeared since; build on it, never over it.
+        let fresh = match ds.iter().any(|x| x.id == id) {
+            true => None,
+            false => engine::dashboards::read(&dir, &id),
+        };
+        let d = next(ds.iter().find(|x| x.id == id).or(fresh.as_ref()));
         let path = engine::dashboards::save(&dir, &d)?;
         match ds.iter_mut().find(|x| x.id == d.id) {
             Some(slot) => *slot = d.clone(),

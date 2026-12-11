@@ -42,8 +42,23 @@ pub enum Caller {
     AuthOff,
     /// No token, or one this node does not know.
     Unknown,
-    /// A static token or an OAuth access token, with its scopes.
-    Known(Vec<Scope>),
+    /// A static token (`auth.tokens`) with its scopes.
+    Token(Vec<Scope>),
+    /// An OAuth access token (an MCP sign-in) with its scopes.
+    OAuth(Vec<Scope>),
+}
+
+impl Caller {
+    /// Whether the caller may use an operation needing `need`. `admin` grants every scope, but
+    /// an OAuth sign-in is for MCP and never ingests.
+    pub fn allows(&self, need: Scope) -> bool {
+        match self {
+            Caller::AuthOff => true,
+            Caller::Unknown => need == Scope::Public,
+            Caller::Token(s) => need == Scope::Public || s.contains(&need) || s.contains(&Scope::Admin),
+            Caller::OAuth(s) => need == Scope::Public || (need != Scope::Ingest && (s.contains(&need) || s.contains(&Scope::Admin))),
+        }
+    }
 }
 
 /// The scopes OAuth can grant for MCP (`ingest` is not an MCP use).
@@ -63,10 +78,10 @@ impl AppState {
         }
         let Some(token) = authorization.and_then(|h| h.strip_prefix("Bearer ")) else { return Caller::Unknown };
         if let Some(s) = self.tokens.get(token) {
-            return Caller::Known(s.clone());
+            return Caller::Token(s.clone());
         }
         match self.oauth.as_ref().and_then(|o| o.verify(token)) {
-            Some(p) => Caller::Known(OAUTH_SCOPES.iter().filter(|(n, _)| p.scopes.iter().any(|s| s == n)).map(|(_, s)| *s).collect()),
+            Some(p) => Caller::OAuth(OAUTH_SCOPES.iter().filter(|(n, _)| p.scopes.iter().any(|s| s == n)).map(|(_, s)| *s).collect()),
             None => Caller::Unknown,
         }
     }
@@ -77,7 +92,7 @@ impl AppState {
         match self.caller(authorization) {
             Caller::AuthOff => None,
             Caller::Unknown => Some(vec![]),
-            Caller::Known(s) => Some(s),
+            Caller::Token(s) | Caller::OAuth(s) => Some(s),
         }
     }
 }
@@ -196,11 +211,8 @@ pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Respo
     let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok());
     let caller = st.caller(header);
     let need = required_scope(req.method().as_str(), req.uri().path());
-    if caller == Caller::AuthOff || need == Scope::Public {
-        return next.run(req).await;
-    }
     match &caller {
-        Caller::AuthOff => next.run(req).await,
+        _ if caller.allows(need) => next.run(req).await,
         // With OAuth on, the challenge says where a client finds how to get a token (MCP spec).
         Caller::Unknown => {
             let mut r = (StatusCode::UNAUTHORIZED, "missing or unknown bearer token\n").into_response();
@@ -209,9 +221,8 @@ pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Respo
             }
             r
         }
-        Caller::Known(s) if s.contains(&need) || s.contains(&Scope::Admin) => next.run(req).await,
         // A known token without the scope: asking again with the same token will not help.
-        Caller::Known(_) => (StatusCode::FORBIDDEN, format!("this token lacks the {need:?} scope\n").to_lowercase()).into_response(),
+        _ => (StatusCode::FORBIDDEN, format!("this token lacks the {need:?} scope\n").to_lowercase()).into_response(),
     }
 }
 

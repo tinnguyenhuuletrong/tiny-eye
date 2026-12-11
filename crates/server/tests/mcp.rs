@@ -196,6 +196,18 @@ async fn an_agent_works_over_http() {
         assert!(!err, "a new dashboard is created");
         assert!(dash_dir.join("new-board.yaml").exists());
 
+        // A dashboard file that appeared after the start (a `git pull`): the panel is added to
+        // it, never written over it.
+        let mut late = std::fs::read_to_string(dash_dir.join("shop.yaml")).unwrap();
+        late = late.replacen("id: shop", "id: late", 1);
+        std::fs::write(dash_dir.join("late.yaml"), &late).unwrap();
+        let before = serde_norway::from_str::<Value>(&late).unwrap()["panels"].as_array().unwrap().len();
+        let (err, text) = call(&url, "a-token", "save_panel", json!({"id": "late", "panel_id": "late-errors", "panel": {
+            "ui": panel["ui"], "query": {"tqs": "3", "id": "late-errors", "kind": "log_search", "time": {"from": "-15m"}, "limit": 5}}}));
+        assert!(!err, "{text}");
+        let after = serde_norway::from_str::<Value>(&std::fs::read_to_string(dash_dir.join("late.yaml")).unwrap()).unwrap();
+        assert_eq!(after["panels"].as_array().unwrap().len(), before + 1, "the file's {before} panels are kept");
+
         // Resources: the docs and every dashboard.
         let res = rpc(&url, "q-token", "resources/list", json!({}));
         let uris: Vec<&str> = res["result"]["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();

@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 /// Failures in a row that lock an account name for [`LOCK_S`].
 const MAX_FAILURES: u32 = 5;
 const LOCK_S: u64 = 900;
+/// Password checks running at once. Each Argon2 check takes ~19 MiB and a core for ~50 ms; a
+/// flood beyond this is told to retry instead of exhausting the node.
+const CHECKS_AT_ONCE: usize = 4;
 
 /// One person who may sign in.
 #[derive(Debug, Clone)]
@@ -36,8 +39,9 @@ fn verify(password: &str, hash: &str) -> bool {
 pub struct Accounts {
     accounts: Arc<Vec<Account>>,
     dummy: Arc<String>,
-    /// name → (failures in a row, locked until, unix s)
+    /// name → (attempts not yet succeeded, locked until, unix s)
     failures: Arc<Mutex<HashMap<String, (u32, u64)>>>,
+    checks: Arc<tokio::sync::Semaphore>,
 }
 
 impl Accounts {
@@ -61,31 +65,34 @@ impl Accounts {
             accounts: Arc::new(accounts),
             dummy: Arc::new(hash_password("not a password of anyone")?),
             failures: Default::default(),
+            checks: Arc::new(tokio::sync::Semaphore::new(CHECKS_AT_ONCE)),
         })
     }
 
-    fn locked(&self, name: &str, now: u64) -> bool {
-        self.failures.lock().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|(n, until)| *n >= MAX_FAILURES && *until > now)
-    }
-
-    fn record(&self, name: &str, ok: bool, now: u64) {
+    /// Counts an attempt *before* the password is checked, so parallel guesses cannot all pass
+    /// the lock; `false` when the name is locked. A success clears the count ([`Self::succeeded`]).
+    fn attempt(&self, name: &str, now: u64) -> bool {
         let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        if ok {
-            f.remove(name);
-            return;
+        // Bound the table: names are attacker-chosen.
+        if f.len() > 10_000 {
+            f.retain(|_, (n, until)| *n >= MAX_FAILURES && *until > now);
         }
         let e = f.entry(name.to_string()).or_insert((0, 0));
-        if e.1 <= now && e.0 >= MAX_FAILURES {
+        if e.0 >= MAX_FAILURES {
+            if e.1 > now {
+                return false;
+            }
             *e = (0, 0); // the lock ran out: count again
         }
         e.0 += 1;
         if e.0 >= MAX_FAILURES {
             e.1 = now + LOCK_S;
         }
-        // Bound the table: names are attacker-chosen.
-        if f.len() > 10_000 {
-            f.retain(|_, (_, until)| *until > now);
-        }
+        true
+    }
+
+    fn succeeded(&self, name: &str) {
+        self.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
     }
 }
 
@@ -100,15 +107,19 @@ impl IdentityProvider for Accounts {
     async fn finish(&self, input: &HashMap<String, String>) -> Result<Principal, String> {
         let name = input.get("username").map(|s| s.trim().to_string()).unwrap_or_default();
         let password = input.get("password").cloned().unwrap_or_default();
-        let now = crate::now_s();
-        if self.locked(&name, now) {
+        let Ok(_permit) = self.checks.clone().try_acquire_owned() else {
+            return Err("The server is busy. Try again in a moment.".into());
+        };
+        if !self.attempt(&name, crate::now_s()) {
             return Err("Too many failed attempts for this account. Try again in 15 minutes.".into());
         }
         let account = self.accounts.iter().find(|a| a.name == name).cloned();
         let hash = account.as_ref().map_or_else(|| self.dummy.as_ref().clone(), |a| a.password_hash.clone());
         // Argon2 is deliberately slow: off the async workers.
         let ok = tokio::task::spawn_blocking(move || verify(&password, &hash)).await.unwrap_or(false) && account.is_some();
-        self.record(&name, ok, now);
+        if ok {
+            self.succeeded(&name);
+        }
         match account {
             Some(a) if ok => Ok(Principal { subject: a.name, scopes: a.scopes }),
             _ => Err("Wrong account or password.".into()),
@@ -159,5 +170,44 @@ mod tests {
         let h = hash_password("x").unwrap();
         assert!(Accounts::new(vec![a("me", &h), a("me", &h)]).is_err(), "duplicate names");
         assert!(Accounts::new(vec![a(" ", &h)]).is_err());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod concurrency {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn parallel_guesses_cannot_pass_the_lock_or_the_check_limit() {
+        let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
+        let input = HashMap::from([("username".to_string(), "me".to_string()), ("password".to_string(), "guess".to_string())]);
+        let tries: Vec<_> = (0..40)
+            .map(|_| {
+                let (acc, input) = (acc.clone(), input.clone());
+                tokio::spawn(async move { acc.finish(&input).await.unwrap_err() })
+            })
+            .collect();
+        let (mut wrong, mut busy) = (0, 0);
+        for t in tries {
+            let e = t.await.unwrap();
+            match e.as_str() {
+                "Wrong account or password." => wrong += 1,
+                "The server is busy. Try again in a moment." => busy += 1,
+                e => assert!(e.contains("Too many"), "{e}"),
+            }
+        }
+        assert!(wrong <= MAX_FAILURES as usize, "{wrong} passwords were checked; at most {MAX_FAILURES} may be");
+        assert!(busy > 0, "at most {CHECKS_AT_ONCE} Argon2 checks run at once; the rest are turned away");
+    }
+
+    #[test]
+    fn an_attempt_counts_before_its_password_is_checked() {
+        let acc = Accounts::new(vec![]).unwrap();
+        for _ in 0..MAX_FAILURES {
+            assert!(acc.attempt("me", 1000), "attempts in flight, none finished");
+        }
+        assert!(!acc.attempt("me", 1000), "the next is refused before any check finished");
+        assert!(acc.attempt("me", 1000 + LOCK_S + 1), "until the lock runs out");
     }
 }

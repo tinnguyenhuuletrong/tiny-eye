@@ -168,7 +168,7 @@ sequenceDiagram
   U->>N: account + password, Allow
   N-->>U: redirect to the connector with a code
   C->>N: POST /oauth/token (code + PKCE verifier)
-  N-->>C: access token (1 h) + refresh token (30 d)
+  N-->>C: access token (1 h) + refresh token (sign-in lasts 30 d)
   C->>N: POST /mcp, Authorization: Bearer …
 ```
 
@@ -182,10 +182,12 @@ What the sign-in guarantees:
 - **A stolen code is useless.** Without the PKCE verifier it cannot be exchanged, and it works
   once within a minute.
 - **Each refresh token works once.** Every use returns a new one. If an old one comes back, it
-  has leaked: the whole sign-in is revoked and the client must sign in again.
+  has leaked: the whole sign-in is revoked and the client must sign in again. A sign-in lasts
+  30 days (`auth.oauth.refresh_token_ttl`); refreshing does not extend it.
 - **Guessing is slow.** An unknown account name fails exactly like a wrong password and takes
-  the same time. Five failures in a row lock that account for 15 minutes; this lock can also
-  keep the owner out for those 15 minutes.
+  the same time. Each attempt counts before its password is checked, and five failures in a row
+  lock that account for 15 minutes. This lock can also keep the owner out for those 15
+  minutes, so don't publish your account name.
 - **Tokens are kept as hashes.** Registered clients and refresh tokens persist as SHA-256
   hashes in `auth.oauth.store` (mode 0600), so connectors stay signed in across restarts.
   Access tokens live in memory, so after a restart clients refresh.

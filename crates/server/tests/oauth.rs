@@ -31,7 +31,7 @@ async fn start() -> Node1 {
         "duckdb: {{ extension_dir: {} }}\nstorage: {{ url: {d}/o }}\ncatalog: {{ url: {d}/c.ducklake }}\ningest: {{ wal_dir: {d}/w }}\n\
          fleet: {{ dir: {d}/fleet }}\nmaterialize: {{ path: {d}/mat.duckdb }}\ndashboards: {{ dir: {d}/dash }}\n\
          server: {{ public_url: \"{url}\" }}\n\
-         auth:\n  oauth:\n    store: {d}/oauth.json\n    accounts:\n\
+         auth:\n  oauth:\n    store: {d}/oauth.json\n    refresh_token_ttl: 30m\n    accounts:\n\
          \x20     - {{ name: reader, password_hash: \"{reader}\", scopes: [query] }}\n\
          \x20     - {{ name: boss, password_hash: \"{admin}\", scopes: [admin] }}\n",
         root.join(".tools/duckdb_ext").display(),
@@ -232,6 +232,8 @@ fn flow(url: &str) {
     assert_eq!(t.header("cache-control"), "no-store");
     let t = t.json();
     assert_eq!((t["token_type"].as_str(), t["scope"].as_str()), (Some("Bearer"), Some("query")));
+    let secs = t["expires_in"].as_u64().unwrap();
+    assert!((1790..=1800).contains(&secs), "an access token never outlives its sign-in (30m here): {secs}");
     assert_eq!(exchange(url, &client, &q["code"], VERIFIER).json()["error"], "invalid_grant", "a code is single-use");
     let (access, refresh1) = (t["access_token"].as_str().unwrap().to_string(), t["refresh_token"].as_str().unwrap().to_string());
 
@@ -245,13 +247,28 @@ fn flow(url: &str) {
     let bq = sign_in(url, &boss, "boss", "admin passphrase");
     let bt = exchange(url, &boss, &bq["code"], VERIFIER).json();
     assert!(tools(url, bt["access_token"].as_str().unwrap()).contains(&"save_panel".to_string()));
+    let admin_ingest = read(
+        agent()
+            .post(&format!("{url}/v1/logs"))
+            .header("Authorization", &format!("Bearer {}", bt["access_token"].as_str().unwrap()))
+            .send(""),
+    );
+    assert_eq!(admin_ingest.status, 403, "not even an admin sign-in ingests");
 
-    // 6. Refresh rotates; presenting a rotated-out token again ends the whole grant.
+    // A password never comes in a URL: the callback is for providers that redirect.
+    let page = get(&authorize_url(url, &client, CALLBACK));
+    let cb = get(&format!("{url}/oauth/callback?state={}&username=reader&password=reader%20passphrase", login_id(&page.body)));
+    assert_eq!(cb.status, 400);
+    assert!(cb.header("location").is_empty());
+
+    // 6. Refresh rotates, without extending the sign-in; presenting a rotated-out token again
+    // ends the whole grant.
     let r2 = refresh(url, &client, &refresh1);
     assert_eq!(r2.status, 200, "{}", r2.body);
     let r2 = r2.json();
     let (access2, refresh2) = (r2["access_token"].as_str().unwrap().to_string(), r2["refresh_token"].as_str().unwrap().to_string());
     assert_ne!(refresh1, refresh2);
+    assert!(r2["expires_in"].as_u64().unwrap() <= secs, "refreshing does not extend the sign-in");
     assert_eq!(mcp(url, &access2, "initialize").status, 200);
     assert_eq!(refresh(url, &boss, &refresh2).json()["error"], "invalid_grant", "bound to its client");
     assert_eq!(refresh(url, &client, &refresh1).json()["error"], "invalid_grant", "reuse is refused");
