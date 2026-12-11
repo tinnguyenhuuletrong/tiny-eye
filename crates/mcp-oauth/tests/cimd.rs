@@ -113,7 +113,7 @@ async fn a_client_signs_in_with_its_metadata_document() {
         let id = format!("{host}/client.json");
         let (status, page) = authorize(&issuer, &id);
         assert_eq!(status, 200, "{page}");
-        assert!(page.contains("Test App (127.0.0.1)"), "{page}");
+        assert!(page.contains("<b>Test App</b>") && page.contains("Identified by its registration at <b>127.0.0.1</b>"), "{page}");
         let at = page.find("name=login value=\"").unwrap() + 18;
         let login = page[at..].split('"').next().unwrap();
         let r = agent()
@@ -149,17 +149,13 @@ async fn a_client_signs_in_with_its_metadata_document() {
         assert_eq!(authorize(&issuer, &id).0, 200);
         assert_eq!(n.load(Ordering::SeqCst), 1);
 
-        // Documents that break the rules are refused on the page, never redirected to.
-        for (path, why) in [
-            ("/mismatch.json", "client_id differs"),
-            ("/moved.json", "redirects are not followed"),
-            ("/big.json", "larger than"),
-            ("/page.json", "not JSON"),
-            ("/missing.json", "404"),
-        ] {
+        // Documents that break the rules are refused on the page, never redirected to, and the
+        // page does not say what the remote server answered (it is not a probe).
+        for path in ["/mismatch.json", "/moved.json", "/big.json", "/page.json", "/missing.json"] {
             let (status, page) = authorize(&issuer, &format!("{host}{path}"));
             assert_eq!(status, 400, "{path}");
-            assert!(page.contains(why), "{path}: {page}");
+            assert!(page.contains("could not be loaded"), "{path}: {page}");
+            assert!(!page.contains("404") && !page.contains("307") && !page.contains("text/html"), "{path}: {page}");
         }
 
         // Without the test switch: https only, and never this machine.

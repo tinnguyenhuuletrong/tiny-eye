@@ -4,19 +4,28 @@
 //!
 //! Fetching a URL a stranger chose is a server-side request forgery risk, so a fetch:
 //! resolves the host itself and refuses any special-use address (private, loopback, link-local,
-//! …) and then connects to exactly the checked address; follows no redirect; reads at most 5 KiB;
-//! times out after 5 s; sends no cookies; runs at most a few at once. A document is cached as its
-//! `Cache-Control` says, within 5 min – 24 h; errors are never cached.
+//! …) and then connects to exactly the checked address, never through a proxy; follows no
+//! redirect; reads at most 5 KiB; times out after 5 s; sends no cookies. At most 32 run at once,
+//! one per network (IPv4 address or IPv6 /64), so slow servers cannot hold every slot. What went
+//! wrong is logged, not shown: the page must not become a probe of other servers.
+//!
+//! A document is cached as its `Cache-Control` says, within 5 min – 24 h; errors are never
+//! cached. An expired document is kept for a week and used when fetching it again fails or is
+//! refused as busy (a transient failure does not end a known client's access).
 
 use crate::Client;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Mutex;
 use std::time::Duration;
 
 const MAX_BYTES: usize = 5 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
-const FETCHES_AT_ONCE: usize = 8;
+const FETCHES_AT_ONCE: usize = 32;
+/// How long to wait for a free fetch slot before answering busy.
+const SLOT_WAIT: Duration = Duration::from_secs(2);
+/// An expired document still serves when a fresh fetch fails, this long.
+const STALE_S: u64 = 7 * 86_400;
 const MAX_CACHED: usize = 1000;
 const MIN_TTL_S: u64 = 300;
 const MAX_TTL_S: u64 = 86_400;
@@ -24,8 +33,11 @@ const DEFAULT_TTL_S: u64 = 3600;
 
 /// Fetched client documents.
 pub(crate) struct Documents {
+    /// client_id → (client, fresh until, unix s)
     cache: Mutex<HashMap<String, (Client, u64)>>,
     fetches: tokio::sync::Semaphore,
+    /// Networks with a fetch in flight.
+    networks: Mutex<HashSet<String>>,
     /// Tests only: allow `http://` on a loopback host, and loopback addresses.
     loopback: bool,
 }
@@ -78,10 +90,43 @@ fn parse(id: &str, issuer: &str, loopback: bool) -> Result<(String, u16), String
     if host.is_empty() {
         return bad("no host");
     }
-    if !loopback && (id == issuer || id.starts_with(&format!("{issuer}/"))) {
+    let host = host.to_ascii_lowercase();
+    if !loopback && issuer_origin(issuer) == Some((host.clone(), port)) {
         return bad("it is this server's own address");
     }
-    Ok((host.to_ascii_lowercase(), port))
+    Ok((host, port))
+}
+
+/// The issuer's host (lowercase) and port.
+fn issuer_origin(issuer: &str) -> Option<(String, u16)> {
+    let (rest, default) = match issuer.split_once("://")? {
+        ("https", r) => (r, 443),
+        ("http", r) => (r, 80),
+        _ => return None,
+    };
+    let authority = rest.split('/').next()?;
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => {
+            let (h, after) = v6.split_once(']')?;
+            (h, after.strip_prefix(':'))
+        }
+        None => match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        },
+    };
+    Some((host.to_ascii_lowercase(), port.map_or(Some(default), |p| p.parse().ok())?))
+}
+
+/// The network an address belongs to, for one fetch at a time per network.
+fn network(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+    }
 }
 
 /// Not a special-use address (RFC 6890): what a client document may be fetched from.
@@ -89,7 +134,8 @@ fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => public_v4(v4),
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) addresses.
+            if let Some(v4) = v6.to_ipv4() {
                 return public_v4(v4);
             }
             let s = v6.segments();
@@ -98,6 +144,7 @@ fn public(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link-local
+                || (s[0] & 0xffc0) == 0xfec0 // site-local (deprecated)
                 || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
                 || (s[0] == 0x2001 && s[1] == 0) // Teredo
                 || s[0] == 0x2002 // 6to4
@@ -176,29 +223,40 @@ fn client(id: &str, doc: &serde_json::Value, host: &str) -> Result<Client, Strin
 
 impl Documents {
     pub(crate) fn new(loopback: bool) -> Documents {
-        Documents { cache: Mutex::default(), fetches: tokio::sync::Semaphore::new(FETCHES_AT_ONCE), loopback }
+        Documents { cache: Mutex::default(), fetches: tokio::sync::Semaphore::new(FETCHES_AT_ONCE), networks: Mutex::default(), loopback }
     }
 
     /// The client behind a metadata-document client_id: cached, or fetched now. The error is
-    /// shown to the person signing in.
+    /// shown to the person signing in; the details of a failed fetch go to the log only.
     pub(crate) async fn get(&self, id: &str, issuer: &str) -> Result<Client, String> {
         let now = crate::now_s();
-        if let Some((c, until)) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(id)
+        let cached = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
+        if let Some((c, until)) = &cached
             && *until > now
         {
             return Ok(c.clone());
         }
         let (host, port) = parse(id, issuer, self.loopback)?;
-        let Ok(_permit) = self.fetches.try_acquire() else {
-            return Err("The server is busy. Try again in a moment.".into());
+        let fetched = match tokio::time::timeout(SLOT_WAIT, self.fetches.acquire()).await {
+            Ok(Ok(_permit)) => tokio::time::timeout(TIMEOUT, self.fetch(id, &host, port)).await.unwrap_or_else(|_| Err("timed out".into())),
+            _ => Err("busy: every fetch slot is taken".into()),
         };
-        let (client, ttl) = tokio::time::timeout(TIMEOUT, self.fetch(id, &host, port))
-            .await
-            .unwrap_or_else(|_| Err("fetching it timed out".into()))
-            .map_err(|e| format!("The application's registration at {id} could not be used: {e}."))?;
+        let (client, ttl) = match fetched {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(client_id = %id, "client metadata document not usable: {e}");
+                // A known client keeps working through a transient failure (or a flood).
+                return match cached {
+                    Some((c, until)) if until + STALE_S > now => Ok(c),
+                    _ => Err(format!(
+                        "The application's registration at {host} could not be loaded. Try again later, or add the connector with dynamic client registration."
+                    )),
+                };
+            }
+        };
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= MAX_CACHED {
-            cache.retain(|_, (_, until)| *until > now);
+            cache.retain(|_, (_, until)| *until + STALE_S > now);
             if cache.len() >= MAX_CACHED
                 && let Some(k) = cache.iter().min_by_key(|(_, (_, until))| *until).map(|(k, _)| k.clone())
             {
@@ -219,8 +277,16 @@ impl Documents {
         if addrs.is_empty() || !addrs.iter().all(allowed) {
             return Err("its host is a private or special-use address".into());
         }
+        // One fetch per network at a time: a slow server cannot take every slot.
+        let net = network(addrs[0].ip());
+        if !self.networks.lock().unwrap_or_else(|e| e.into_inner()).insert(net.clone()) {
+            return Err(format!("busy: a fetch from {net} is already running"));
+        }
+        let _done = Release(&self.networks, net);
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            // A proxy would resolve the host again, past the address check.
+            .no_proxy()
             .resolve_to_addrs(host, &addrs)
             .https_only(!self.loopback)
             .user_agent(concat!("mcp-oauth/", env!("CARGO_PKG_VERSION")))
@@ -249,6 +315,15 @@ impl Documents {
     }
 }
 
+/// Frees a network's fetch slot when the fetch ends, however it ends.
+struct Release<'a>(&'a Mutex<HashSet<String>>, String);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -270,6 +345,8 @@ mod tests {
             "https://claude.ai\\@evil/meta",
             "https:///meta",
             "https://te.example.com/clients/me",
+            "https://TE.example.com/clients/me",
+            "https://te.example.com:443/clients/me",
         ] {
             assert!(ok(bad).is_err(), "{bad}");
         }
@@ -299,6 +376,8 @@ mod tests {
             "::ffff:127.0.0.1",
             "::ffff:169.254.169.254",
             "64:ff9b::a9fe:a9fe",
+            "::a9fe:a9fe",
+            "fec0::1",
             "2001:db8::1",
         ] {
             assert!(!public(ip.parse().unwrap()), "{ip}");

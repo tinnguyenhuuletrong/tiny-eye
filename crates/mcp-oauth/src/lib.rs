@@ -153,6 +153,8 @@ struct RefreshToken {
 struct Login {
     client_id: String,
     client_name: String,
+    /// For a metadata-document client: the client_id's host, which vouches for it.
+    client_host: Option<String>,
     redirect_uri: String,
     state: Option<String>,
     challenge: String,
@@ -250,15 +252,29 @@ fn redirect_uri_ok(uri: &str) -> bool {
 /// Whether a requested redirect URI matches a registered one: exactly, or, for `http` on a
 /// loopback host, with any port (RFC 8252 §7.3: native apps pick a free port at run time).
 fn redirect_matches(registered: &str, requested: &str) -> bool {
+    // The authority must be exactly host[:digits]: `http://localhost:1@evil.example/` is a
+    // request to evil.example, not to a loopback port.
     fn without_port(uri: &str) -> Option<String> {
         let rest = uri.strip_prefix("http://")?;
         let end = rest.find(['/', '?']).unwrap_or(rest.len());
         let (authority, tail) = rest.split_at(end);
-        let host = match authority.strip_prefix('[') {
-            Some(v6) => format!("[{}]", v6.split(']').next()?),
-            None => authority.split(':').next()?.to_string(),
+        let (host, port) = match authority.strip_prefix('[') {
+            Some(v6) => {
+                let (h, after) = v6.split_once(']')?;
+                (format!("[{h}]"), after.strip_prefix(':'))
+            }
+            None => match authority.split_once(':') {
+                Some((h, p)) => (h.to_string(), Some(p)),
+                None => (authority.to_string(), None),
+            },
         };
+        if port.is_some_and(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit())) {
+            return None;
+        }
         matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]").then(|| format!("http://{host}{tail}"))
+    }
+    if !redirect_uri_ok(requested) {
+        return false;
     }
     registered == requested || without_port(registered).is_some_and(|r| without_port(requested).is_some_and(|q| q == r))
 }
@@ -519,13 +535,10 @@ impl<P: IdentityProvider> OAuth<P> {
             return Self::redirect_error(redirect_uri, "invalid_scope", state);
         }
         let login_id = random();
-        let client_name = match &client.host {
-            Some(h) => format!("{} ({h})", client.name),
-            None => client.name.clone(),
-        };
         let login = Login {
             client_id: client_id.into(),
-            client_name,
+            client_name: client.name.clone(),
+            client_host: client.host.clone(),
             redirect_uri: redirect_uri.into(),
             state: state.map(String::from),
             challenge: challenge.into(),
@@ -548,7 +561,7 @@ impl<P: IdentityProvider> OAuth<P> {
             Begin::Redirect(url) => Redirect::to(&url).into_response(),
             Begin::Form(fields) => page::login(
                 &s.settings.service_name,
-                &login.client_name,
+                (&login.client_name, login.client_host.as_deref()),
                 &destination(redirect_uri),
                 &login.scopes,
                 &login_id,
@@ -606,12 +619,11 @@ impl<P: IdentityProvider> OAuth<P> {
                 if !live.logins.contains_key(login_id) {
                     return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application.");
                 }
-                let client = login.client_name.clone();
                 drop(live);
                 return match self.provider.begin(login_id) {
                     Begin::Form(fields) => page::login(
                         &self.settings.service_name,
-                        &client,
+                        (&login.client_name, login.client_host.as_deref()),
                         &destination(&login.redirect_uri),
                         &login.scopes,
                         login_id,
@@ -828,6 +840,17 @@ mod tests {
         assert!(!redirect_matches("http://127.0.0.1/cb", "http://127.0.0.1:1/other"), "the path must match");
         assert!(!redirect_matches("https://claude.ai/cb", "https://claude.ai:444/cb"), "only loopback http");
         assert!(!redirect_matches("http://localhost/cb", "http://localhost.evil/cb"));
+        for evil in [
+            "http://localhost:1@evil.example/cb",
+            "http://127.0.0.1:1@evil.example/cb",
+            "http://localhost:x/cb",
+            "http://localhost:/cb",
+            "http://localhost:1\\@evil.example/cb",
+            "http://localhost:1/cb#x",
+            "http://localhost:1\r\nX: y/cb",
+        ] {
+            assert!(!redirect_matches("http://localhost/cb", evil), "{evil}");
+        }
     }
 
     #[test]

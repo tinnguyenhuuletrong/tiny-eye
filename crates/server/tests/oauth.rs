@@ -202,6 +202,7 @@ fn flow(url: &str) {
     let page = get(&authorize_url(url, &client, CALLBACK));
     assert_eq!(page.status, 200);
     assert!(page.body.contains("Claude &lt;script&gt;") && !page.body.contains("<script>"), "{}", page.body);
+    assert!(page.body.contains("registered itself here; nothing confirms its name"), "a self-registered name is marked as such");
     assert_eq!(page.header("x-frame-options"), "DENY");
     assert!(page.header("content-security-policy").contains("frame-ancestors 'none'"));
     let foreign = get(&authorize_url(url, &client, "https://evil.example/cb"));
