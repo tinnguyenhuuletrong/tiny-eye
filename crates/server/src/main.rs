@@ -129,7 +129,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Mcp { url, token_env } => {
             let token = token_env.map(|v| std::env::var(&v).with_context(|| format!("{v} is not set"))).transpose()?;
-            return tokio::task::spawn_blocking(move || server::mcp::serve(&url, token)).await?;
+            return server::mcp::serve_stdio(&url, token).await;
         }
         Cmd::Schemas { root } => {
             for f in server::schemas::write(std::path::Path::new(&root))? {

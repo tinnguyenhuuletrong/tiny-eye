@@ -2708,6 +2708,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tonic",
+ "tower",
  "tqs",
  "tracing",
  "tracing-subscriber",

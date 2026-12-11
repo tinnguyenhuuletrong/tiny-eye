@@ -17,7 +17,7 @@ arrow = { version = "60", default-features = false, features = ["prettyprint", "
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd", "async", "object_store"] }
 duckdb = { version = "=1.20001.0", features = ["bundled", "parquet", "json", "vtab-arrow", "appender-arrow"] }
 object_store = { version = "0.14", features = ["aws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "io-util", "io-std"] }
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }  # keys stay in written order (dashboards round-trip without reordering)
@@ -36,6 +36,7 @@ prost = "0.14"
 snap = "1"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "metrics", "logs", "trace", "with-serde"] }
 # OTLP/gRPC server: the generated services from opentelemetry-proto, served by axum
+tower = { version = "0.5", features = ["util"] }
 tonic = { version = "0.14", default-features = false, features = ["server", "router", "gzip"] }
 ureq = { version = "3", default-features = false, features = ["json"] }
 tempfile = "3"

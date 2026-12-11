@@ -33,6 +33,7 @@ prost.workspace = true
 snap.workspace = true
 opentelemetry-proto.workspace = true
 tonic.workspace = true
+tower.workspace = true
 ureq.workspace = true
 flate2.workspace = true
 rand.workspace = true

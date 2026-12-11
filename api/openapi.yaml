@@ -7,8 +7,11 @@ openapi: 3.1.0
 #   - Rust types for every schema in components.schemas (typify);
 #   - the auth table: `x-scope` (public | ingest | query | admin) is the bearer-token scope
 #     an operation requires when auth is enabled;
-#   - the MCP tool list: every operation with `x-mcp-tool` becomes a tool whose input
-#     schema is the operation's request body schema.
+#   - the MCP tool list: every operation with `x-mcp-tool` (one) or `x-mcp-tools` (several)
+#     becomes a tool. Its input schema is `input` if given, else the request body schema; path
+#     parameters are added as required string arguments. The request body is `body` if given (a
+#     template: a string "{arg}" is replaced by that argument, or by `defaults.arg`; when neither
+#     is set the key is dropped, and an array item holding it is dropped), else the arguments.
 # The served copy is available at GET /openapi.yaml.
 info:
   title: tiny-eye
@@ -52,12 +55,57 @@ paths:
       operationId: run_query
       x-scope: query
       summary: Run a TQS 3 document
-      x-mcp-tool:
-        name: run_tqs
-        description: |
-          Run a TQS 3 query (metrics timeseries/table, spans/logs aggregates, trace search,
-          trace waterfall, log search, log patterns). Invalid documents return every problem
-          with a code and JSON path so all can be fixed in one round trip.
+      x-mcp-tools:
+        - name: run_tqs
+          description: |
+            Run a TQS 3 query (metrics timeseries/table, spans/logs aggregates, trace search,
+            trace waterfall, log search, log patterns). Invalid documents return every problem
+            with a code and JSON path so all can be fixed in one round trip. The resources
+            tiny-eye://docs/query-cookbook and tiny-eye://docs/tqs-reference show how to write one.
+        - name: get_trace_waterfall
+          description: |
+            Every span of one trace, ordered by start and indented by depth (service, span name,
+            offset, duration, self time, status). Shortcut for run_tqs with kind "trace".
+          input:
+            type: object
+            additionalProperties: false
+            required: [trace_id]
+            properties:
+              trace_id: { type: string, pattern: "^[0-9a-f]{32}$", description: "32 lowercase hex characters" }
+              from: { $ref: "#/components/schemas/TqsTimePoint", description: 'start of the time range the trace lies in (default "-1h")' }
+              to: { $ref: "#/components/schemas/TqsTimePoint" }
+          defaults: { from: "-1h" }
+          body: { tqs: "3", id: waterfall, kind: trace, trace_id: "{trace_id}", time: { from: "{from}", to: "{to}" } }
+        - name: search_logs
+          description: |
+            Log lines, newest first, filtered by text, service, minimum severity and trace id (all
+            optional; all given filters must match). Severity numbers follow OTLP: 9 INFO, 13 WARN,
+            17 ERROR, 21 FATAL. Shortcut for run_tqs with kind "log_search".
+          input:
+            type: object
+            additionalProperties: false
+            properties:
+              text: { type: string, description: "substring of the log body (case-sensitive)" }
+              service: { type: string, description: "service_name, exactly" }
+              min_severity: { type: integer, minimum: 0, maximum: 24 }
+              trace_id: { type: string, pattern: "^[0-9a-f]{32}$" }
+              from: { $ref: "#/components/schemas/TqsTimePoint", description: 'default "-15m"' }
+              to: { $ref: "#/components/schemas/TqsTimePoint" }
+              limit: { type: integer, minimum: 1, maximum: 5000, description: "default 100" }
+          defaults: { from: "-15m", limit: 100 }
+          body:
+            tqs: "3"
+            id: search
+            kind: log_search
+            time: { from: "{from}", to: "{to}" }
+            search:
+              logs:
+                - { field: body, op: contains, value: "{text}" }
+                - { field: service_name, op: "=", value: "{service}" }
+                - { field: severity_number, op: ">=", value: "{min_severity}" }
+                - { field: trace_id, op: "=", value: "{trace_id}" }
+              order: desc
+            limit: "{limit}"
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/TqsDocument" } } }
@@ -95,6 +143,9 @@ paths:
       operationId: list_dashboards
       x-scope: query
       summary: Dashboards loaded from the dashboards directory (YAML in git)
+      x-mcp-tool:
+        name: list_dashboards
+        description: The dashboards (id, title, panel count). Their panels are working TQS documents for this data; read one with get_dashboard.
       responses:
         "200":
           description: dashboards
@@ -105,6 +156,9 @@ paths:
       operationId: get_dashboard
       x-scope: query
       summary: One dashboard with its panels' TQS documents
+      x-mcp-tool:
+        name: get_dashboard
+        description: One dashboard with every panel's TQS document (`query`) and presentation (`ui`). Good examples of queries that work on this node's data.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -129,6 +183,64 @@ paths:
         "200": { description: saved, content: { application/json: { schema: { $ref: "#/components/schemas/Dashboard" } } } }
         "400": { description: invalid dashboard, content: { application/json: { schema: { $ref: "#/components/schemas/ProblemResponse" } } } }
         "500": { description: writing the file failed, content: { text/plain: { schema: { type: string } } } }
+
+  /api/v1/dashboards/{id}/panels/{panel_id}:
+    put:
+      operationId: save_panel
+      x-scope: admin
+      summary: Add or replace one panel of a dashboard
+      description: |
+        Replaces the panel whose `query.id` is `panel_id`, or appends it. A dashboard that does
+        not exist yet is created with `id` as its title. Validated and written like
+        `PUT /api/v1/dashboards/{id}`; the panel's `query.id` must equal `panel_id`.
+      x-mcp-tool:
+        name: save_panel
+        description: |
+          Save a TQS query as a panel of a dashboard (admin scope): replaces the panel with the
+          same query id or appends it; creates the dashboard if needed. Validate the query with
+          validate_tqs first. The dashboard's YAML file is rewritten; commit it.
+        input:
+          type: object
+          additionalProperties: false
+          required: [panel]
+          properties:
+            panel: { $ref: "#/components/schemas/Panel" }
+        body: "{panel}"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: panel_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Panel" } } }
+      responses:
+        "200": { description: the saved dashboard, content: { application/json: { schema: { $ref: "#/components/schemas/Dashboard" } } } }
+        "400": { description: invalid panel, content: { application/json: { schema: { $ref: "#/components/schemas/ProblemResponse" } } } }
+        "500": { description: writing the file failed, content: { text/plain: { schema: { type: string } } } }
+
+  /mcp:
+    post:
+      operationId: mcp_http
+      x-scope: query
+      summary: MCP over streamable HTTP (JSON responses, no sessions)
+      description: |
+        One JSON-RPC message per request, answered with one JSON response (`202` for a
+        notification). The tools are the same as `tiny-eye mcp` (stdio); each call runs the
+        operation in-process with the caller's token, so it gets that token's scopes: tools the
+        token cannot use are not listed. A request with an `Origin` header from another host is
+        refused (DNS rebinding).
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object } } }
+      responses:
+        "200": { description: JSON-RPC response, content: { application/json: { schema: { type: object } } } }
+        "202": { description: notification accepted }
+        "403": { description: Origin not allowed }
+    get:
+      operationId: mcp_http_stream
+      x-scope: query
+      summary: Not offered (no server-initiated stream); 405 as the MCP transport allows
+      responses:
+        "405": { description: no SSE stream }
 
   /api/v1/write:
     post:

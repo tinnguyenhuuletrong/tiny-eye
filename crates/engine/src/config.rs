@@ -94,6 +94,9 @@ pub struct Server {
     pub listen: String,
     /// OTLP/gRPC listener: `host:port`, `:port` for the host of `listen`, or empty for none.
     pub otlp_grpc_listen: String,
+    /// The URL clients reach this node at (`https://tiny-eye.example.com`), when it differs from
+    /// `http://<listen>`: browser pages from it may call `/mcp`, and it names the OAuth issuer.
+    pub public_url: String,
 }
 
 impl Server {
@@ -627,7 +630,9 @@ mod tests {
 
     #[test]
     fn otlp_grpc_follows_the_http_host_unless_set() {
-        let s = |listen: &str, grpc: &str| Server { listen: listen.into(), otlp_grpc_listen: grpc.into() }.otlp_grpc_addr();
+        let s = |listen: &str, grpc: &str| {
+            Server { listen: listen.into(), otlp_grpc_listen: grpc.into(), public_url: String::new() }.otlp_grpc_addr()
+        };
         assert_eq!(s("127.0.0.1:7070", ":4317").as_deref(), Some("127.0.0.1:4317"));
         assert_eq!(s("0.0.0.0:7070", ":4317").as_deref(), Some("0.0.0.0:4317"), "a container listens on every interface");
         assert_eq!(s("[::1]:7070", ":4317").as_deref(), Some("[::1]:4317"));

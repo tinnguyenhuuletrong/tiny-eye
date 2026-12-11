@@ -164,17 +164,39 @@ fn main() {
             let scope = op.get("x-scope").and_then(Value::as_str).unwrap_or_else(|| panic!("{id}: x-scope missing"));
             assert!(["public", "ingest", "query", "admin"].contains(&scope), "{id}: bad x-scope {scope}");
             ops.push((method.to_uppercase(), p.clone(), id.to_string(), scope.to_string()));
-            if let Some(t) = op.get("x-mcp-tool") {
-                let input = op
-                    .pointer("/requestBody/content/application~1json/schema")
+            let declared: Vec<&Value> = match (op.get("x-mcp-tool"), op.get("x-mcp-tools")) {
+                (Some(t), None) => vec![t],
+                (None, Some(Value::Array(ts))) => ts.iter().collect(),
+                (None, None) => vec![],
+                _ => panic!("{id}: use x-mcp-tool (one) or x-mcp-tools (a list), not both"),
+            };
+            for t in declared {
+                let name = t["name"].as_str().expect("x-mcp-tool.name");
+                let mut input = t
+                    .get("input")
+                    .or_else(|| op.pointer("/requestBody/content/application~1json/schema"))
                     .map(|s| self_contained(s, &schemas))
                     .unwrap_or_else(|| serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}));
+                assert_eq!(input["type"], "object", "{name}: a tool's input must be an object");
+                // Path parameters become required string arguments.
+                for prm in op.get("parameters").and_then(Value::as_array).into_iter().flatten().filter(|p| p["in"] == "path") {
+                    let n = prm["name"].as_str().expect("parameter name");
+                    let props = input.as_object_mut().expect("object").entry("properties").or_insert(serde_json::json!({}));
+                    assert!(props.get(n).is_none(), "{name}: argument {n} is both a path parameter and an input property");
+                    props[n] = serde_json::json!({"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"});
+                    let req = input.as_object_mut().expect("object").entry("required").or_insert(serde_json::json!([]));
+                    req.as_array_mut().expect("required").push(Value::String(n.into()));
+                }
+                let json = |k: &str| t.get(k).map(|v| serde_json::to_string(v).expect("json")).unwrap_or_default();
                 tools.push((
-                    t["name"].as_str().expect("x-mcp-tool.name").to_string(),
+                    name.to_string(),
                     t["description"].as_str().expect("x-mcp-tool.description").trim().to_string(),
                     method.to_uppercase(),
                     p.clone(),
                     serde_json::to_string(&input).expect("json"),
+                    json("body"),
+                    json("defaults"),
+                    scope.to_string(),
                 ));
             }
         }
@@ -196,10 +218,20 @@ fn main() {
         writeln!(o, "        .route({p:?}, axum::routing::{chain})").unwrap();
     }
     o.push_str("        .with_state(state)\n}\n\n");
-    o.push_str("pub struct McpTool { pub name: &'static str, pub description: &'static str, pub method: &'static str, pub path: &'static str, pub input_schema: &'static str }\n\n");
+    o.push_str(
+        "/// An MCP tool: the operation it calls, its input schema, and optionally a body template \
+         (JSON; empty = the arguments are the body) with defaults (JSON object or empty).\n\
+         pub struct McpTool { pub name: &'static str, pub description: &'static str, pub method: &'static str, \
+         pub path: &'static str, pub input_schema: &'static str, pub body: &'static str, pub defaults: &'static str, pub scope: Scope }\n\n",
+    );
     writeln!(o, "pub const MCP_TOOLS: &[McpTool] = &[").unwrap();
-    for (n, d, m, p, s) in &tools {
-        writeln!(o, "    McpTool {{ name: {n:?}, description: {d:?}, method: {m:?}, path: {p:?}, input_schema: {s:?} }},").unwrap();
+    for (n, d, m, p, s, b, df, sc) in &tools {
+        writeln!(
+            o,
+            "    McpTool {{ name: {n:?}, description: {d:?}, method: {m:?}, path: {p:?}, input_schema: {s:?}, body: {b:?}, defaults: {df:?}, scope: Scope::{} }},",
+            camel(sc)
+        )
+        .unwrap();
     }
     o.push_str("];\n\n");
     writeln!(o, "pub const OPENAPI_YAML: &str = include_str!({path:?});").unwrap();

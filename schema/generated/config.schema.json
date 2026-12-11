@@ -40,6 +40,11 @@
           "description": "OTLP/gRPC listener: `host:port`, `:port` for the host of `listen`, or empty for none.",
           "type": "string",
           "default": ":4317"
+        },
+        "public_url": {
+          "description": "The URL clients reach this node at (`https://tiny-eye.example.com`), when it differs from\n`http://<listen>`: browser pages from it may call `/mcp`, and it names the OAuth issuer.",
+          "type": "string",
+          "default": ""
         }
       },
       "additionalProperties": false,
@@ -355,6 +360,10 @@
         },
         "otlp_grpc_listen": {
           "description": "OTLP/gRPC listener: `host:port`, `:port` for the host of `listen`, or empty for none.",
+          "type": "string"
+        },
+        "public_url": {
+          "description": "The URL clients reach this node at (`https://tiny-eye.example.com`), when it differs from\n`http://<listen>`: browser pages from it may call `/mcp`, and it names the OAuth issuer.",
           "type": "string"
         }
       },

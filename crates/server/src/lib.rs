@@ -76,22 +76,69 @@ fn required_scope(method: &str, path: &str) -> Scope {
         .unwrap_or(if method == "GET" && web::is_ui_path(path) { Scope::Public } else { Scope::Admin })
 }
 
+impl AppState {
+    /// The scopes an `Authorization` header grants: `None` when auth is off (everything is
+    /// allowed), `Some(empty)` for a missing or unknown token.
+    pub fn scopes(&self, authorization: Option<&str>) -> Option<Vec<Scope>> {
+        if self.tokens.is_empty() {
+            return None;
+        }
+        let token = authorization.and_then(|h| h.strip_prefix("Bearer "));
+        Some(token.and_then(|t| self.tokens.get(t)).cloned().unwrap_or_default())
+    }
+}
+
+/// Whether a browser `Origin` may call the node: loopback pages (local tools such as the MCP
+/// Inspector) and the node's own `server.public_url`. Other origins are refused, so a page on
+/// another site cannot reach the node through a DNS name rebound to it.
+pub fn origin_allowed(origin: &str, public_url: &str) -> bool {
+    let origin = origin.trim_end_matches('/');
+    if !public_url.is_empty() && origin.eq_ignore_ascii_case(public_url.trim_end_matches('/')) {
+        return true;
+    }
+    let Some(rest) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else { return false };
+    let host = match rest.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => rest.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+/// Runs MCP tool calls through this node's own router (the `/mcp` transport), with the
+/// caller's `Authorization`, so each call passes the same auth and validation as over HTTP.
+pub struct Local {
+    pub app: axum::Router,
+    pub auth: Option<String>,
+}
+
+impl mcp::Backend for Local {
+    async fn send(&self, call: mcp::Call) -> anyhow::Result<(u16, String)> {
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method(call.method).uri(&call.path);
+        if let Some(a) = &self.auth {
+            req = req.header(axum::http::header::AUTHORIZATION, a);
+        }
+        if call.body.is_some() {
+            req = req.header(axum::http::header::CONTENT_TYPE, "application/json");
+        }
+        let req = req.body(axum::body::Body::from(call.body.unwrap_or_default()))?;
+        let resp = self.app.clone().oneshot(req).await?;
+        let status = resp.status().as_u16();
+        let body = axum::body::to_bytes(resp.into_body(), 64 << 20).await?;
+        Ok((status, String::from_utf8_lossy(&body).into_owned()))
+    }
+}
+
 /// Bearer-token auth (SPEC §11): each operation's `x-scope` must be granted; `admin` grants all.
 pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
-    if st.tokens.is_empty() {
-        return next.run(req).await;
-    }
+    let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok());
+    let Some(scopes) = st.scopes(header) else { return next.run(req).await };
     let need = required_scope(req.method().as_str(), req.uri().path());
     if need == Scope::Public {
         return next.run(req).await;
     }
-    let scopes = req
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .and_then(|t| st.tokens.get(t));
-    match scopes {
+    let known = header.and_then(|h| h.strip_prefix("Bearer ")).is_some_and(|t| st.tokens.contains_key(t));
+    match known.then_some(&scopes) {
         None => (StatusCode::UNAUTHORIZED, "missing or unknown bearer token\n").into_response(),
         Some(s) if s.contains(&need) || s.contains(&Scope::Admin) => next.run(req).await,
         // A known token without the scope: asking again with the same token will not help.

@@ -23,6 +23,9 @@ server:
   # If this default port is taken (e.g. by a local OTel Collector), the node starts without gRPC
   # and logs a warning; a port you set must be free.
   otlp_grpc_listen: ":4317"
+  # The URL clients reach this node at when it differs from http://<listen>, e.g. behind a TLS
+  # proxy: https://tiny-eye.example.com (no trailing path). Browser pages from it may call /mcp.
+  public_url: ""
 
 storage:
   # file:///abs/path or a relative path for local disk; s3://bucket/prefix for S3/MinIO.
