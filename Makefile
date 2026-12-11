@@ -55,7 +55,7 @@ run: ext build ## Run a single node with config/dev.yaml (local disk); UI at htt
 # ui/dist is rebuilt only when a UI source, the lockfile or api/openapi.yaml changed; npm ci runs
 # only when node_modules is missing or older than the lockfile. An unchanged ui/dist keeps its
 # timestamps, so cargo does not rebuild the server to embed it again.
-UI_SRC := $(filter-out ui/src/api.gen.ts,$(shell find ui/src -type f)) ui/index.html ui/package.json ui/tsconfig.json ui/vite.config.ts api/openapi.yaml
+UI_SRC := $(filter-out ui/src/api.gen.ts,$(shell find ui/src -type f)) ui/index.html ui/mcp-app.html ui/package.json ui/tsconfig.json ui/vite.config.ts ui/vite.app.config.ts api/openapi.yaml
 .PHONY: ui ui-dev docs docs-dev
 ui: ui/dist/index.html ## Build the web UI into ui/dist (embedded by the next cargo build); API types generated from api/openapi.yaml
 

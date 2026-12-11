@@ -179,6 +179,37 @@ async fn an_agent_works_over_http() {
         let (err, text) = call(&url, "q-token", "get_dashboard", json!({"id": "../etc"}));
         assert!(err && text.contains("must be 1 to 128"), "{text}");
 
+        // MCP Apps: the result tools point at the view, which the resource serves, and their
+        // answers carry the data for it. A binary built without the web UI advertises no view.
+        let tools = rpc(&url, "q-token", "tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
+        let meta = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap()["_meta"].clone();
+        let raw = json!({"name": "get_trace_waterfall", "arguments": {"trace_id": TRACE}});
+        let result = rpc(&url, "q-token", "tools/call", raw)["result"].clone();
+        let view = rpc(&url, "q-token", "resources/read", json!({"uri": server::mcp::APP_URI}));
+        if let Some(html) = server::mcp::app_html() {
+            for t in ["run_tqs", "get_trace_waterfall", "search_logs", "get_dashboard"] {
+                assert_eq!(meta(t)["ui"]["resourceUri"], server::mcp::APP_URI, "{t}");
+                assert_eq!(meta(t)["ui/resourceUri"], server::mcp::APP_URI, "{t}");
+            }
+            for t in ["validate_tqs", "discover_telemetry_catalog", "list_dashboards"] {
+                assert!(meta(t).is_null(), "{t} has nothing to draw");
+            }
+            let content = &view["result"]["contents"][0];
+            assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
+            assert_eq!(content["text"].as_str().unwrap(), html);
+            assert!(html.contains("ui/initialize") && !html.contains(" src=") && !html.contains("stylesheet"), "one self-contained page");
+            assert!(result["structuredContent"]["rows"].as_array().unwrap().iter().any(|r| r["span_name"] == "POST /pay"), "{result}");
+            assert_eq!(result["_meta"]["tiny-eye/query"]["kind"], "trace", "the shortcut's TQS document, for the view to draw");
+            let d = rpc(&url, "q-token", "tools/call", json!({"name": "get_dashboard", "arguments": {"id": "shop"}}))["result"].clone();
+            assert_eq!(d["structuredContent"]["id"], "shop");
+            let e = rpc(&url, "q-token", "tools/call", json!({"name": "run_tqs", "arguments": {"tqs": "3", "id": "x", "kind": "timeseries"}}))["result"].clone();
+            assert!(e["isError"] == true && e.get("structuredContent").is_none(), "an error is for the model, not the view");
+        } else {
+            assert!(tools.iter().all(|t| t.get("_meta").is_none()));
+            assert!(result.get("structuredContent").is_none());
+            assert_eq!(view["error"]["code"], -32002);
+        }
+
         // save_panel: refused to a query token (not even listed), done for an admin token.
         let panel = json!({"ui": {"display": "logs"}, "query": {"tqs": "3", "id": "pay-errors", "kind": "log_search", "time": {"from": "-15m"},
                            "search": {"logs": [{"field": "severity_number", "op": ">=", "value": 17}]}, "limit": 20}});

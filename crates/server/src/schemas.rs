@@ -81,14 +81,24 @@ fn mcp_markdown(tools: &Value) -> String {
         ));
     }
     md.push_str("\n`*` required. Full input schemas: `schema/generated/mcp-tools.json` (the exact `tools/list` result).\n");
+    let apps: Vec<String> = crate::api::MCP_TOOLS.iter().filter(|t| t.app).map(|t| format!("`{}`", t.name)).collect();
+    md.push_str(&format!(
+        "\n{} show their result in the MCP App view `{}` (charts, tables, trace waterfalls) in hosts that support MCP Apps; \
+         their result then also carries the data as `structuredContent`.\n",
+        apps.join(", "),
+        crate::mcp::APP_URI
+    ));
     md.push_str(
         "\n## Instructions sent to agents\n\nThe `initialize` answer carries this primer (`api/mcp-instructions.md`):\n\n```text\n",
     );
     md.push_str(crate::mcp::INSTRUCTIONS.trim_end());
-    md.push_str(
+    md.push_str(&format!(
         "\n```\n\n## Resources\n\n`tiny-eye://docs/query-cookbook` and `tiny-eye://docs/tqs-reference` (the docs pages, as markdown), \
-                 and `tiny-eye://dashboards/<id>` for every loaded dashboard (its panels' TQS documents).\n",
-    );
+         `tiny-eye://dashboards/<id>` for every loaded dashboard (its panels' TQS documents), \
+         and `{}` (`{}`), the MCP App view.\n",
+        crate::mcp::APP_URI,
+        crate::mcp::APP_MIME
+    ));
     md
 }
 
@@ -96,7 +106,8 @@ fn mcp_markdown(tools: &Value) -> String {
 pub fn generate() -> Vec<(&'static str, String)> {
     let tqs: Value = serde_json::from_str(crate::api::TQS_SCHEMA_JSON).expect("generated schema");
     let dash: Value = serde_json::from_str(crate::api::DASHBOARD_SCHEMA_JSON).expect("generated schema");
-    let tools = crate::mcp::tools_list(None);
+    // As a released binary (web UI built in) answers, whether or not this build has the UI.
+    let tools = crate::mcp::tools_for(None, true);
     vec![
         ("schema/generated/tqs.schema.json", pretty(&with_header(tqs, "tqs.schema.json", "TQS 3 query document"))),
         ("schema/generated/dashboard.schema.json", pretty(&with_header(dash, "dashboard.schema.json", "tiny-eye dashboard (YAML in git)"))),

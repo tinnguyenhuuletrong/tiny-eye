@@ -38,6 +38,18 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
 ];
 const DASHBOARD_URI: &str = "tiny-eye://dashboards/";
 
+/// The MCP App view (MCP Apps, `io.modelcontextprotocol/ui`): one self-contained HTML page built
+/// from `ui/mcp-app.html`, which hosts such as Claude and ChatGPT show in a sandboxed frame with
+/// the result of every tool marked `app: true` in openapi.yaml.
+pub const APP_URI: &str = "ui://tiny-eye/view.html";
+pub const APP_MIME: &str = "text/html;profile=mcp-app";
+
+/// The view's HTML, when the web UI was built into this binary (`make ui`); without it the tools
+/// do not point at a view.
+pub fn app_html() -> Option<&'static str> {
+    crate::web::UI_ASSETS.iter().find(|a| a.0 == "/mcp-app.html").and_then(|a| std::str::from_utf8(a.2).ok())
+}
+
 /// One HTTP operation to run for a tool call or a resource read.
 #[derive(Debug, PartialEq)]
 pub struct Call {
@@ -133,11 +145,24 @@ fn usable(tool: &McpTool, scopes: Option<&[Scope]>) -> bool {
 }
 
 pub fn tools_list(scopes: Option<&[Scope]>) -> Value {
-    json!({"tools": MCP_TOOLS.iter().filter(|t| usable(t, scopes)).map(|t| json!({
-        "name": t.name,
-        "description": t.description,
-        "inputSchema": serde_json::from_str::<Value>(t.input_schema).unwrap_or(json!({"type": "object"})),
-    })).collect::<Vec<_>>()})
+    tools_for(scopes, app_html().is_some())
+}
+
+/// The tools a caller with these scopes sees; `view`: point the app tools at the MCP App view.
+pub fn tools_for(scopes: Option<&[Scope]>, view: bool) -> Value {
+    json!({"tools": MCP_TOOLS.iter().filter(|t| usable(t, scopes)).map(|t| {
+        let mut tool = json!({
+            "name": t.name,
+            "description": t.description,
+            "inputSchema": serde_json::from_str::<Value>(t.input_schema).unwrap_or(json!({"type": "object"})),
+        });
+        if t.app && view {
+            // The standard key and its older flat spelling. Not ChatGPT's `openai/outputTemplate`:
+            // that names a `text/html+skybridge` page for its own runtime; ChatGPT reads this key.
+            tool["_meta"] = json!({"ui": {"resourceUri": APP_URI}, "ui/resourceUri": APP_URI});
+        }
+        tool
+    }).collect::<Vec<_>>()})
 }
 
 /// The argument name of a placeholder string `"{arg}"`.
@@ -218,6 +243,17 @@ fn data_block(status: u16, body: &str) -> Value {
     })
 }
 
+/// Hands an app tool's answer to the view: as `structuredContent` (an object, so a list becomes
+/// `{"value": [...]}`), with the query that produced it in `_meta`, so a shortcut tool's result
+/// is drawn like its TQS document says.
+fn for_view(result: &mut Value, body: &str, query: Option<&str>) {
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return };
+    result["structuredContent"] = if v.is_object() { v } else { json!({"value": v}) };
+    if let Some(q) = query.and_then(|q| serde_json::from_str::<Value>(q).ok()) {
+        result["_meta"] = json!({"tiny-eye/query": q});
+    }
+}
+
 /// Answers one JSON-RPC message; `None` for a notification (nothing to send back).
 pub async fn handle(b: &impl Backend, msg: &Value, scopes: Option<&[Scope]>) -> Option<Value> {
     let id = msg.get("id").cloned()?;
@@ -249,8 +285,13 @@ async fn dispatch(b: &impl Backend, msg: &Value, scopes: Option<&[Scope]>) -> st
             let tool = MCP_TOOLS.iter().find(|t| t.name == name && usable(t, scopes)).ok_or((-32602, format!("unknown tool {name:?}")))?;
             match call_for(tool, &params["arguments"]) {
                 Ok(call) => {
+                    let query = call.body.clone();
                     let (status, body) = b.send(call).await.map_err(internal)?;
-                    Ok(data_block(status, &body))
+                    let mut result = data_block(status, &body);
+                    if tool.app && status < 400 && app_html().is_some() {
+                        for_view(&mut result, &body, query.as_deref());
+                    }
+                    Ok(result)
                 }
                 Err(m) => Ok(json!({"content": [{"type": "text", "text": m}], "isError": true})),
             }
@@ -260,6 +301,9 @@ async fn dispatch(b: &impl Backend, msg: &Value, scopes: Option<&[Scope]>) -> st
                 .iter()
                 .map(|(uri, name, description, _)| json!({"uri": uri, "name": name, "description": description, "mimeType": "text/markdown"}))
                 .collect();
+            if app_html().is_some() {
+                list.push(json!({"uri": APP_URI, "name": "tiny-eye view", "description": "Charts, tables and trace waterfalls for tiny-eye's query results (MCP Apps).", "mimeType": APP_MIME}));
+            }
             let (status, body) = b.send(Call { method: "GET", path: "/api/v1/dashboards".into(), body: None }).await.map_err(internal)?;
             if status == 200 {
                 for d in serde_json::from_str::<Vec<Value>>(&body).unwrap_or_default() {
@@ -278,6 +322,13 @@ async fn dispatch(b: &impl Backend, msg: &Value, scopes: Option<&[Scope]>) -> st
             let uri = params["uri"].as_str().unwrap_or_default();
             if let Some((_, _, _, text)) = DOCS.iter().find(|d| d.0 == uri) {
                 return Ok(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": text}]}));
+            }
+            if uri == APP_URI {
+                let html = app_html().ok_or((-32002, format!("resource not found: {uri} (this binary was built without the web UI)")))?;
+                // No `csp` domains: the view loads nothing; it asks the host to call tools instead.
+                return Ok(
+                    json!({"contents": [{"uri": uri, "mimeType": APP_MIME, "text": html, "_meta": {"ui": {"prefersBorder": true}}}]}),
+                );
             }
             let id = uri
                 .strip_prefix(DASHBOARD_URI)

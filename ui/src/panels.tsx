@@ -10,14 +10,23 @@ export function PanelView({ panel, vars, range, tick, sync }: { panel: Panel; va
   const q = useMemo(() => effectiveQuery(panel.query, vars, range, panel.ui?.display), [panel.query, panel.ui?.display, vars, range]);
   const key = JSON.stringify(q);
   const res = useAsync(() => api.query(q), [key, tick]);
-  const [trace, setTrace] = useState<string | null>(null);
   const d = res.data;
   if (!d) return res.error ? <Problems error={res.error} /> : <Empty>Loading…</Empty>;
+  return (
+    <>
+      {res.error ? <Problems error={res.error} /> : null}
+      <PanelBody panel={panel} q={q} d={d} sync={sync} />
+    </>
+  );
+}
+
+/** A panel drawn from a result already in hand (the MCP App view gets it with the tool result). */
+export function PanelBody({ panel, q, d, sync }: { panel: Panel; q: Tqs; d: QueryResponse; sync?: string }) {
+  const [trace, setTrace] = useState<string | null>(null);
   const display = displayOf(panel, d);
   const unit = panel.ui?.unit;
   return (
     <>
-      {res.error ? <Problems error={res.error} /> : null}
       {display === "stat" && <Stat d={d} unit={unit} />}
       {(display === "timeseries" || display === "bar") && <Chart d={d} unit={unit} bars={display === "bar"} sync={sync} />}
       {display === "table" && <ResultTable d={d} unit={unit} order={outputOrder(q)} />}

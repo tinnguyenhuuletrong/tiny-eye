@@ -12,6 +12,8 @@ openapi: 3.1.0
 #     parameters are added as required string arguments. The request body is `body` if given (a
 #     template: a string "{arg}" is replaced by that argument, or by `defaults.arg`; when neither
 #     is set the key is dropped, and an array item holding it is dropped), else the arguments.
+#     `app: true` shows the result in tiny-eye's MCP App view (charts, tables, waterfalls) in
+#     hosts that support MCP Apps; the result then also carries it as `structuredContent`.
 # The served copy is available at GET /openapi.yaml.
 info:
   title: tiny-eye
@@ -57,12 +59,14 @@ paths:
       summary: Run a TQS 3 document
       x-mcp-tools:
         - name: run_tqs
+          app: true
           description: |
             Run a TQS 3 query (metrics timeseries/table, spans/logs aggregates, trace search,
             trace waterfall, log search, log patterns). Invalid documents return every problem
             with a code and JSON path so all can be fixed in one round trip. The resources
             tiny-eye://docs/query-cookbook and tiny-eye://docs/tqs-reference show how to write one.
         - name: get_trace_waterfall
+          app: true
           description: |
             Every span of one trace, ordered by start and indented by depth (service, span name,
             offset, duration, self time, status). Shortcut for run_tqs with kind "trace".
@@ -77,6 +81,7 @@ paths:
           defaults: { from: "-1h" }
           body: { tqs: "3", id: waterfall, kind: trace, trace_id: "{trace_id}", time: { from: "{from}", to: "{to}" } }
         - name: search_logs
+          app: true
           description: |
             Log lines, newest first, filtered by text, service, minimum severity and trace id (all
             optional; all given filters must match). Severity numbers follow OTLP: 9 INFO, 13 WARN,
@@ -158,6 +163,7 @@ paths:
       summary: One dashboard with its panels' TQS documents
       x-mcp-tool:
         name: get_dashboard
+        app: true
         description: One dashboard with every panel's TQS document (`query`) and presentation (`ui`). Good examples of queries that work on this node's data.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }

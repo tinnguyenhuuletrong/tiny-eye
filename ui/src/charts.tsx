@@ -43,7 +43,7 @@ export function TimeChart({ lines, unit, bars, sync = "page", threshold }: { lin
     const data: uPlot.AlignedData = [xs.map(x => x / 1000), ...order.map(k => ys[k])];
     const span = xs.length > 1 ? xs[xs.length - 1] - xs[0] : 0;
     const xfmt = (v: number) => (span <= 15 * 60_000 ? fmtTime(v * 1000, true) : span <= 2 * 86_400_000 ? fmtTime(v * 1000) : new Date(v * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }));
-    const ink = css("--ink-3"), grid = css("--line"), font = `11px ${css("--font").split(",")[0]}`;
+    const ink = css("--ink-3"), grid = css("--line"), font = `11px ${css("--font")}`;
     const axis = (values?: uPlot.Axis["values"]): uPlot.Axis => ({ stroke: ink, grid: { stroke: grid, width: 1 }, ticks: { show: false }, font, values });
     const opts: uPlot.Options = {
       width: el.clientWidth, height: Math.max(80, el.clientHeight),
@@ -103,7 +103,7 @@ export function TimeChart({ lines, unit, bars, sync = "page", threshold }: { lin
 function yAxisWidth(u: uPlot, values: string[] | null): number {
   if (!values?.length) return 40;
   u.ctx.save();
-  u.ctx.font = `${11 * devicePixelRatio}px ${css("--font").split(",")[0]}`;
+  u.ctx.font = `${11 * devicePixelRatio}px ${css("--font")}`;
   const w = Math.max(...values.map(v => u.ctx.measureText(v).width)) / devicePixelRatio;
   u.ctx.restore();
   return Math.ceil(w) + 16;

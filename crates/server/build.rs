@@ -197,6 +197,7 @@ fn main() {
                     json("body"),
                     json("defaults"),
                     scope.to_string(),
+                    t.get("app").map(|v| v.as_bool().unwrap_or_else(|| panic!("{name}: app must be true or false"))).unwrap_or(false),
                 ));
             }
         }
@@ -220,15 +221,16 @@ fn main() {
     o.push_str("        .with_state(state)\n}\n\n");
     o.push_str(
         "/// An MCP tool: the operation it calls, its input schema, and optionally a body template \
-         (JSON; empty = the arguments are the body) with defaults (JSON object or empty).\n\
+         (JSON; empty = the arguments are the body) with defaults (JSON object or empty); `app` = shown in the MCP App view.\n\
          pub struct McpTool { pub name: &'static str, pub description: &'static str, pub method: &'static str, \
-         pub path: &'static str, pub input_schema: &'static str, pub body: &'static str, pub defaults: &'static str, pub scope: Scope }\n\n",
+         pub path: &'static str, pub input_schema: &'static str, pub body: &'static str, pub defaults: &'static str, pub scope: Scope, \
+         pub app: bool }\n\n",
     );
     writeln!(o, "pub const MCP_TOOLS: &[McpTool] = &[").unwrap();
-    for (n, d, m, p, s, b, df, sc) in &tools {
+    for (n, d, m, p, s, b, df, sc, app) in &tools {
         writeln!(
             o,
-            "    McpTool {{ name: {n:?}, description: {d:?}, method: {m:?}, path: {p:?}, input_schema: {s:?}, body: {b:?}, defaults: {df:?}, scope: Scope::{} }},",
+            "    McpTool {{ name: {n:?}, description: {d:?}, method: {m:?}, path: {p:?}, input_schema: {s:?}, body: {b:?}, defaults: {df:?}, scope: Scope::{}, app: {app} }},",
             camel(sc)
         )
         .unwrap();
