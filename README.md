@@ -86,7 +86,7 @@ cd ~/.tiny-eye && ./tiny-eye     # web UI at http://127.0.0.1:7070, data in ~/.t
 Or run the container image (amd64 and arm64):
 
 ```bash
-docker run -p 7070:7070 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
 The [quickstart](docs/getting-started/quickstart.md) sends a metric, a trace and a log line and

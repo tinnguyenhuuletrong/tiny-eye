@@ -38,7 +38,7 @@ cd ~/.tiny-eye && ./tiny-eye
 Or, with Docker instead of steps 1 and 2:
 
 ```bash
-docker run -p 7070:7070 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
 The node listens on `127.0.0.1:7070` and keeps its data under `./data` (here

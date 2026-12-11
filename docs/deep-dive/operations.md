@@ -68,12 +68,12 @@ extensions inside (`make docker`, tag `tiny-eye:dev`). The release workflow publ
 `:latest`).
 
 ```bash
-docker run -p 7070:7070 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
 What the image sets for you, through `TINY_EYE__*` environment variables:
 
-- `server.listen: 0.0.0.0:7070`, so the port is reachable from outside the container;
+- `server.listen: 0.0.0.0:7070`, so the port is reachable from outside the container; OTLP/gRPC follows on `0.0.0.0:4317` (`server.otlp_grpc_listen: ":4317"`);
 - `duckdb.extension_dir: /opt/tiny-eye/duckdb_ext`, so the node needs no network at start;
 - storage, catalog, WAL, materialized panels and fleet copies under the `/data` volume, and dashboards in `/etc/tiny-eye/dashboards`
   (writable by the `tinyeye` user, so saving from the UI works; mount your own directory there);
