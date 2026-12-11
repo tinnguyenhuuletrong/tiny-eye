@@ -76,7 +76,7 @@ jobs:
           test -f "dist/$NAME.tar.gz"
           v=$("dist/$NAME/tiny-eye" --version) && echo "$v"
           case "$GITHUB_REF" in refs/tags/v*) test "$v" = "tiny-eye ${GITHUB_REF_NAME#v}" ;; esac
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tiny-eye-${{ matrix.name }}
           path: dist/tiny-eye-${{ matrix.name }}.tar.gz*
