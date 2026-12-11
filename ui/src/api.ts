@@ -29,7 +29,13 @@ export class ApiError extends Error {
 /** Fires when the API answers 401, so the app can ask for a token. */
 export const authRequired = new EventTarget();
 
+/** Where API calls go instead of `fetch`: the MCP App view sends them to the host as tool calls. */
+export type Transport = (method: string, path: string, body?: unknown) => Promise<unknown>;
+let transport: Transport | null = null;
+export function setTransport(t: Transport) { transport = t; }
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (transport) return (await transport(method, path, body)) as T;
   const headers: Record<string, string> = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;

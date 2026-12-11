@@ -37,8 +37,9 @@ tiny-eye keeps all three signals in one place and one format:
   trace waterfall, log search and log patterns.
 - **Dashboards** are YAML files in git. Each panel is a TQS `query` plus a `ui` block (display,
   unit, width and height on a 12-column grid).
-- **AI agents** connect through an MCP stdio bridge, `tiny-eye mcp`. Its tools are generated from
-  the OpenAPI spec.
+- **AI agents** connect over MCP: at `/mcp` on the node (with OAuth sign-in for Claude and ChatGPT
+  connectors) or through the stdio bridge, `tiny-eye mcp`. Its tools are generated from the
+  OpenAPI spec, and hosts that support MCP Apps draw their results as charts in the chat.
 - **Web UI**: a Preact app embedded in the binary and served at `/`. It covers dashboards
   (live panels, drag-and-resize layout editing, adding panels, saved to the YAML file), Explore
   with a Builder | TQS switch, trace search with waterfalls, and log search with patterns.

@@ -134,7 +134,8 @@ claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp
 ```
 
 Then ask "which route has the worst p99 right now, and why?". Behind HTTPS, Claude and ChatGPT
-connectors sign in with OAuth against accounts in your config. Setup for every client:
+connectors sign in with OAuth against accounts in your config, and draw the answers as charts,
+tables and trace waterfalls in the chat (MCP Apps). Setup for every client:
 [AI agents over MCP](docs/examples/ai-agents-mcp.md).
 
 **Let an assistant run your machine.** In [`examples/machine`](examples/machine), an assistant
@@ -163,7 +164,7 @@ The full docs are at **[tinnguyenhuuletrong.github.io/tiny-eye](https://tinnguye
 (protobuf and JSON) and gRPC, Loki JSON push; WAL durability with replay; flush, checkpoint, compaction and
 retention; TQS 3 with Prometheus staleness semantics; YAML dashboards with save from the UI and
 materialized panels; the web UI; MCP over HTTP and stdio, with OAuth sign-in for Claude and
-ChatGPT connectors; bearer-token scopes; self-metrics; a fleet of nodes sharing
+ChatGPT connectors and charts in the chat (MCP Apps); bearer-token scopes; self-metrics; a fleet of nodes sharing
 one bucket and querying each other's data; prebuilt binaries and a container image on every
 release.
 

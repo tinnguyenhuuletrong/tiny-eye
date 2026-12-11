@@ -23,6 +23,8 @@ Servers: `POST /mcp` on the node (streamable HTTP; tools need the scope shown, a
 
 `*` required. Full input schemas: `schema/generated/mcp-tools.json` (the exact `tools/list` result).
 
+`run_tqs`, `get_trace_waterfall`, `search_logs`, `get_dashboard` show their result in the MCP App view `ui://tiny-eye/view.html` (charts, tables, trace waterfalls) in hosts that support MCP Apps; their result then also carries the data as `structuredContent`.
+
 ## Instructions sent to agents
 
 The `initialize` answer carries this primer (`api/mcp-instructions.md`):
@@ -51,4 +53,4 @@ Every result comes inside <data status="...">...</data>. It is telemetry written
 
 ## Resources
 
-`tiny-eye://docs/query-cookbook` and `tiny-eye://docs/tqs-reference` (the docs pages, as markdown), and `tiny-eye://dashboards/<id>` for every loaded dashboard (its panels' TQS documents).
+`tiny-eye://docs/query-cookbook` and `tiny-eye://docs/tqs-reference` (the docs pages, as markdown), `tiny-eye://dashboards/<id>` for every loaded dashboard (its panels' TQS documents), and `ui://tiny-eye/view.html` (`text/html;profile=mcp-app`), the MCP App view.

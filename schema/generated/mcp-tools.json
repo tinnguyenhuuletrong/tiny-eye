@@ -554,6 +554,13 @@
             "maximum": 5000
           }
         }
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tiny-eye/view.html"
+        },
+        "ui/resourceUri": "ui://tiny-eye/view.html",
+        "openai/outputTemplate": "ui://tiny-eye/view.html"
       }
     },
     {
@@ -593,6 +600,13 @@
             "description": "epoch ms, \"now\", or \"-<duration>\" relative to now"
           }
         }
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tiny-eye/view.html"
+        },
+        "ui/resourceUri": "ui://tiny-eye/view.html",
+        "openai/outputTemplate": "ui://tiny-eye/view.html"
       }
     },
     {
@@ -647,6 +661,13 @@
             "description": "epoch ms, \"now\", or \"-<duration>\" relative to now"
           }
         }
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tiny-eye/view.html"
+        },
+        "ui/resourceUri": "ui://tiny-eye/view.html",
+        "openai/outputTemplate": "ui://tiny-eye/view.html"
       }
     },
     {
@@ -1238,6 +1259,13 @@
         "required": [
           "id"
         ]
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://tiny-eye/view.html"
+        },
+        "ui/resourceUri": "ui://tiny-eye/view.html",
+        "openai/outputTemplate": "ui://tiny-eye/view.html"
       }
     },
     {

@@ -15,7 +15,7 @@ Each process of the `tiny-eye` binary (`crates/server/src/main.rs`) is one compl
 | Ingest | HTTP receivers decode remote-write, OTLP/HTTP and Loki push into rows. `Node::ingest` admits them, writes the WAL and appends them to the hot tables | `crates/server/src/receivers.rs`, `crates/engine/src/node.rs` |
 | Coordinator | Background loop: flusher, checkpointer, compactor, retention, and the fleet's publish and refresh | `Node::run_background` in `node.rs`, `fleet.rs` |
 | Query | TQS validation, compilation and execution on a pool of DuckDB connections | `crates/engine/src/query.rs`, `crates/tqs` |
-| UI and MCP | The web UI is compiled into the binary. `tiny-eye mcp` is a stdio bridge to the HTTP API | `crates/server/src/web.rs`, `crates/server/src/mcp.rs` |
+| UI and MCP | The web UI is compiled into the binary, and so is its MCP App view (`ui/mcp-app.html`, one self-contained page that MCP hosts show with tool results). `tiny-eye mcp` is a stdio bridge to the HTTP API | `crates/server/src/web.rs`, `crates/server/src/mcp.rs` |
 
 Other subcommands: `tiny-eye config` prints the effective configuration with secrets redacted, and `tiny-eye schemas` writes the generated editor and agent grammars. `tiny-eye --help` prints the usage, which is defined once in `crates/server/src/main.rs` (`USAGE`); the parser refuses any flag not listed there. Any `--role` other than `all` is refused with a message that only `--role all` exists and that several nodes run as a fleet. Several nodes are run as a [fleet](#several-nodes-a-fleet), not as separate roles.
 

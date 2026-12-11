@@ -61,7 +61,7 @@ export function DashboardPage({ id, range, tick, catalog, onSaved }: { id: strin
   );
 }
 
-function Board({ dash, editing, onChange, vars, range, tick, onAdd }: { dash: Dashboard; editing: boolean; onChange: (d: Dashboard) => void; vars: Record<string, string>; range: Range; tick: number; onAdd: () => void }) {
+export function Board({ dash, editing, onChange, vars, range, tick, onAdd }: { dash: Dashboard; editing: boolean; onChange: (d: Dashboard) => void; vars: Record<string, string>; range: Range; tick: number; onAdd: () => void }) {
   const grid = useRef<HTMLDivElement>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dropAt, setDropAt] = useState<{ i: number; before: boolean } | null>(null);

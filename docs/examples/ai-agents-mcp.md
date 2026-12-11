@@ -48,6 +48,31 @@ document shapes, OTLP severity numbers), and it offers resources an agent can re
 | `tiny-eye://docs/query-cookbook` | 20 recipes, each next to its PromQL |
 | `tiny-eye://docs/tqs-reference` | the whole language |
 | `tiny-eye://dashboards/<id>` | each dashboard, as examples that work on this data |
+| `ui://tiny-eye/view.html` | the chart view below (`text/html;profile=mcp-app`) |
+
+## Charts in the chat
+
+In a host that supports [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) (Claude on
+the web and desktop, ChatGPT, VS Code), tiny-eye's results are drawn, not only described. The
+host shows tiny-eye's view, a small page, under the answer:
+
+| Tool | Drawn as |
+| :--- | :--- |
+| `run_tqs` | the result the way the web UI draws it: a chart for `timeseries`, a value with a sparkline or a table for the aggregate kinds, log lines, trace lists, a waterfall for `trace` |
+| `get_trace_waterfall` | the trace's waterfall |
+| `search_logs` | the log lines, each with a link to its trace |
+| `get_dashboard` | the whole dashboard, with a time range picker and Refresh |
+
+The view is the web UI's own panel code, built into one page (`ui/mcp-app.html`, `make ui`)
+and served from the binary. The host runs it in a sandbox with no network access. When the view
+needs more data (each panel of a dashboard, the trace behind a log line), it asks the host to
+call a tiny-eye tool, with the same sign-in and scopes as the agent. A host that does not allow
+that shows the dashboard's panel list instead. Hosts without MCP Apps ignore the view and work
+as before, and the model always gets the same text answer.
+
+The tools that have a view mark it with `_meta.ui.resourceUri` (and ChatGPT's
+`openai/outputTemplate`). Their results also carry the answer as `structuredContent` for the
+view. Which tools have a view is `app: true` in `api/openapi.yaml`.
 
 ## Connect a client on your machine
 
