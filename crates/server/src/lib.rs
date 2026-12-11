@@ -1,6 +1,7 @@
 //! tiny-eye HTTP server. Routes, auth scopes, response types and MCP tools are generated from
 //! `api/openapi.yaml` (see build.rs); this crate holds the handlers and the protocol decoders.
 
+pub mod grpc;
 pub mod handlers;
 pub mod mcp;
 pub mod receivers;

@@ -30,7 +30,7 @@ The spec's cluster (separate roles, a leased coordinator per region, a hot-tail 
 - **A stopped node drops out.** Its data leaves the others' answers once its manifest is older than `coordinator.snapshot_grace` (10 minutes); its files stay in the bucket.
 - **Materialized panels keep a departed node's rows.** A node joining makes stored steps recompute; a node leaving does not, so steps already stored keep its rows until retention drops them.
 - `replicated` durability. A `postgres:` catalog URL is accepted only on a node alone (both `fleet.*_interval` set to `0s`); a catalog shared by several nodes is not built.
-- OTLP over gRPC and Loki protobuf push (only OTLP/HTTP and Loki JSON push exist).
+- Loki protobuf push (only Loki JSON push exists). OTLP is served over HTTP and gRPC.
 - mTLS between nodes (nodes do not talk to each other; they only share the bucket).
 
 ### M4: dashboards and alerts
@@ -118,7 +118,7 @@ The spec (§16) lists 20 questions with proposed defaults. tiny-eye uses the pro
 
 A short, ordered view of what is next, based on the gaps above:
 
-1. **Beyond the fleet.** OTLP gRPC; `replicated` durability; a read-only laptop node with a read-only storage key. The fleet replaced the spec's cluster roles, lease and hot-tail RPC.
+1. **Beyond the fleet.** `replicated` durability; a read-only laptop node with a read-only storage key. The fleet replaced the spec's cluster roles, lease and hot-tail RPC.
 2. **Alerts and materialized panels (M4).** Evaluator with Alertmanager v2; the [partials design for materialized panels](#materialized-panels) fed from ingest envelopes into `view_partials`, read by both panels and alert rules (phase 1, stored panel points, is built).
 3. **Operability.** Missing self-metrics, `bytes_scanned`, licence checks in CI, signed and notarized release binaries (and builds for Intel macOS and Windows).
 4. **Multi-region (M5):** separate buckets per region and residency.

@@ -35,10 +35,15 @@
           "description": "`host:port` to listen on.",
           "type": "string",
           "default": "127.0.0.1:7070"
+        },
+        "otlp_grpc_listen": {
+          "description": "OTLP/gRPC listener: `host:port`, `:port` for the host of `listen`, or empty for none.",
+          "type": "string",
+          "default": ":4317"
         }
       },
       "additionalProperties": false,
-      "description": "HTTP listener (API, OTLP/HTTP, remote-write, Loki push, /metrics)."
+      "description": "Listeners: HTTP (API, OTLP/HTTP, remote-write, Loki push, /metrics) and OTLP/gRPC."
     },
     "storage": {
       "type": "object",
@@ -346,6 +351,10 @@
       "properties": {
         "listen": {
           "description": "`host:port` to listen on.",
+          "type": "string"
+        },
+        "otlp_grpc_listen": {
+          "description": "OTLP/gRPC listener: `host:port`, `:port` for the host of `listen`, or empty for none.",
           "type": "string"
         }
       },

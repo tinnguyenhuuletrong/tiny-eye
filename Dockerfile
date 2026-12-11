@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # tiny-eye: one binary with the web UI embedded, plus the pinned DuckDB extensions it loads.
 #   docker build -t tiny-eye .
-#   docker run -p 7070:7070 -v tiny-eye-data:/data tiny-eye
+#   docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data tiny-eye
 # Configuration: TINY_EYE__SECTION__KEY environment variables (see config/default.yaml), or mount
 # a file and pass `--config /path/file.yaml`.
 
@@ -59,5 +59,6 @@ ENV TINY_EYE__SERVER__LISTEN=0.0.0.0:7070 \
 USER tinyeye
 WORKDIR /data
 VOLUME /data
-EXPOSE 7070
+# 7070: HTTP (API, web UI, OTLP/HTTP, remote-write, Loki); 4317: OTLP/gRPC (server.otlp_grpc_listen)
+EXPOSE 7070 4317
 ENTRYPOINT ["tiny-eye"]

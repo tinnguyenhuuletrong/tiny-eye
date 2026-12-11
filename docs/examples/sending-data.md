@@ -4,8 +4,9 @@ description: Point OpenTelemetry SDKs, the OTel Collector, Prometheus, Grafana A
 sidebar_position: 3
 ---
 
-tiny-eye accepts three protocols on its HTTP port (7070 by default). This page shows how to
-point common senders at it, how incoming data is translated, and which rows are refused.
+tiny-eye accepts three protocols on its HTTP port (7070 by default), and OTLP over gRPC on a
+second port (4317 by default, `server.otlp_grpc_listen`). This page shows how to point common
+senders at it, how incoming data is translated, and which rows are refused.
 
 | Protocol | Endpoint | Body | Success |
 | --- | --- | --- | --- |
@@ -14,11 +15,18 @@ point common senders at it, how incoming data is translated, and which rows are 
 | OTLP/HTTP logs | `POST /v1/logs` | protobuf or JSON, optional gzip | `200` |
 | Prometheus remote-write 1.0 | `POST /api/v1/write` | snappy-compressed protobuf `WriteRequest` | `204` |
 | Loki push | `POST /loki/api/v1/push` | JSON, optional gzip | `204` |
+| OTLP/gRPC metrics, traces, logs | `:4317`, the standard OTLP collector services | protobuf, optional gzip | `OK` |
 
 A success status means the rows are in the write-ahead log and queryable. `400` means the body
 could not be decoded (the response text says why). `429` means the ingest arena is full
 (`ingest.arena_limit`); retry later. With auth enabled, every ingest endpoint needs a bearer
 token with the `ingest` scope (see [Security](../deep-dive/security.md)).
+
+Over gRPC the same outcomes are status codes, as the OTLP specification asks: `OK` (with
+`partial_success` counting the points that were skipped, such as delta sums), `RESOURCE_EXHAUSTED`
+when the arena is full (retry later), `UNAUTHENTICATED` without a known token and
+`PERMISSION_DENIED` for a token without `ingest`. A message that does not decode is refused by
+the gRPC layer with `INTERNAL`, as gRPC prescribes for parse errors.
 
 :::warning What is tested
 The [demo shop](demo-shop.md) exercises OTLP/HTTP protobuf from the OpenTelemetry JavaScript SDK (on Bun).
@@ -30,17 +38,24 @@ configurations for those tools, but no tiny-eye test runs them.
 ## OpenTelemetry SDKs
 
 Every OpenTelemetry SDK reads the standard environment variables. Point the OTLP exporter at
-tiny-eye and choose an HTTP protocol:
+tiny-eye with either protocol:
 
 ```bash
+# OTLP/HTTP, on the HTTP port
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:7070
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf   # or http/json
+# OTLP/gRPC, on the gRPC port
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
+export OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+
 export OTEL_SERVICE_NAME=checkout
 ```
 
-The SDK appends `/v1/traces`, `/v1/metrics` and `/v1/logs` to the endpoint.
+Over HTTP the SDK appends `/v1/traces`, `/v1/metrics` and `/v1/logs` to the endpoint. Both
+transports store the same rows.
 
-- **gRPC is not supported.** Do not use `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` or port 4317.
+- **gRPC is plaintext (h2c).** tiny-eye does not terminate TLS; put a proxy in front of it to
+  expose gRPC with TLS, or set the exporter's insecure option on a trusted network.
 - **Keep cumulative temporality** for metrics (the default in most SDKs). Delta points are
   skipped.
 - **Set histogram buckets in the unit you record.** Some SDKs default to millisecond-sized
@@ -55,7 +70,17 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer ${TINY_EYE_INGEST_TOKEN}
 
 ## OpenTelemetry Collector
 
-Use the `otlphttp` exporter. It appends the `/v1/...` paths itself.
+Use the `otlp` (gRPC) exporter against port 4317, or the `otlphttp` exporter against port 7070
+(it appends the `/v1/...` paths itself). The example uses `otlphttp`; for gRPC:
+
+```yaml
+exporters:
+  otlp/tiny-eye:
+    endpoint: tiny-eye.internal:4317
+    tls: { insecure: true }    # tiny-eye serves plaintext gRPC; terminate TLS in a proxy
+    # headers:
+    #   Authorization: "Bearer ${env:TINY_EYE_INGEST_TOKEN}"
+```
 
 ```yaml
 receivers:
@@ -78,9 +103,8 @@ service:
     logs:    { receivers: [otlp], exporters: [otlphttp/tiny-eye] }
 ```
 
-The Collector can receive gRPC from your applications and forward over HTTP, which is a way to
-serve gRPC-only senders today. If your pipeline produces delta metrics, add the
-`deltatocumulative` processor before the exporter.
+If your pipeline produces delta metrics, add the `deltatocumulative` processor before the
+exporter.
 
 ## Prometheus and Grafana Alloy (remote-write)
 

@@ -1,6 +1,7 @@
 //! `tiny-eye` — one binary (SPEC §3). A node runs ingest, coordinator and query together;
 //! several nodes sharing `storage.url` form a fleet and answer over each other's data
-//! (docs/examples/run-a-fleet.md). `mcp` runs the stdio MCP bridge against a running node.
+//! (docs/examples/run-a-fleet.md). OTLP/gRPC is served on a second listener
+//! (`server.otlp_grpc_listen`). `mcp` runs the stdio MCP bridge against a running node.
 //!
 //! The subcommands and flags are listed once, in [`USAGE`], which `tiny-eye --help` prints.
 
@@ -92,12 +93,17 @@ fn parse(args: &[String]) -> Result<Cmd> {
 
 /// What to do next, printed once the node is listening. `exe` is this binary, so the MCP line
 /// can be pasted from any directory.
-fn banner(listen: &str, exe: &str) -> String {
-    let url = format!("http://{}", listen.replace("0.0.0.0", "127.0.0.1").replace("[::]", "127.0.0.1"));
+fn banner(listen: &str, grpc: Option<&str>, exe: &str) -> String {
+    let local = |a: &str| format!("http://{}", a.replace("0.0.0.0", "127.0.0.1").replace("[::]", "127.0.0.1"));
+    let url = local(listen);
+    let grpc = grpc.map_or_else(String::new, |g| {
+        format!("OTLP/gRPC     OTEL_EXPORTER_OTLP_PROTOCOL=grpc OTEL_EXPORTER_OTLP_ENDPOINT={}\n  ", local(g))
+    });
     format!(
         "\n  tiny-eye {} is ready\n\n  \
          Web UI        {url}\n  \
          OTLP/HTTP     OTEL_EXPORTER_OTLP_ENDPOINT={url}\n  \
+         {grpc}\
          Remote-write  {url}/api/v1/write\n  \
          Query (TQS)   curl {url}/api/v1/query -d @api/examples/error-logs.json   (from the repository root)\n  \
          AI agents     claude mcp add tiny-eye -- \"{exe}\" mcp --url {url}\n",
@@ -145,21 +151,40 @@ async fn main() -> Result<()> {
     // file the running node uses.
     let listener =
         tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("binding {listen} (is another tiny-eye running?)"))?;
+    let grpc_listen = cfg.server.otlp_grpc_addr();
+    let grpc_listener = match &grpc_listen {
+        Some(addr) => Some(tokio::net::TcpListener::bind(addr).await.with_context(|| {
+            format!("binding {addr} for OTLP/gRPC (is another tiny-eye running? set server.otlp_grpc_listen, \"\" turns it off)")
+        })?),
+        None => None,
+    };
     let node = Node::open(cfg).await?;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let bg = tokio::spawn(node.clone().run_background(stop_rx));
     let state = server::AppState::new(node.clone(), dashboards)?;
     tracing::info!(%listen, "serving");
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tiny-eye".into());
-    eprintln!("{}", banner(&listen, &exe));
-    axum::serve(listener, server::app(state))
-        .with_graceful_shutdown(async {
-            // SIGINT (Ctrl-C) or SIGTERM (containers, systemd): stop serving, then flush.
-            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
-            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
-            tracing::info!("shutting down: flushing buffered rows");
-        })
-        .await?;
+    eprintln!("{}", banner(&listen, grpc_listen.as_deref(), &exe));
+    // SIGINT (Ctrl-C) or SIGTERM (containers, systemd): stop serving on both listeners, then flush.
+    let (down_tx, down_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+        tracing::info!("shutting down: flushing buffered rows");
+        let _ = down_tx.send(true);
+    });
+    let down = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|d| *d).await;
+    };
+    let http = axum::serve(listener, server::app(state.clone())).with_graceful_shutdown(down(down_rx.clone()));
+    match grpc_listener {
+        Some(l) => {
+            tracing::info!(listen = %grpc_listen.unwrap_or_default(), "serving OTLP/gRPC");
+            let grpc = axum::serve(l, server::grpc::app(state)).with_graceful_shutdown(down(down_rx));
+            tokio::try_join!(http.into_future(), grpc.into_future())?;
+        }
+        None => http.await?,
+    }
     let _ = stop_tx.send(true);
     let _ = bg.await;
     node.flush_and_checkpoint().await?;

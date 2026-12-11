@@ -18,6 +18,9 @@ node:
 
 server:
   listen: 127.0.0.1:7070
+  # OTLP over gRPC (what most OpenTelemetry SDKs and Collectors send by default).
+  # ":4317" = the host of `listen`, port 4317; "host:port" to choose; "" = no gRPC listener.
+  otlp_grpc_listen: ":4317"
 
 storage:
   # file:///abs/path or a relative path for local disk; s3://bucket/prefix for S3/MinIO.

@@ -59,6 +59,7 @@ Durations use the same grammar as TQS durations. Zero (`0s`) is accepted only fo
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `server.listen` | `host:port` | `127.0.0.1:7070` | Listener for the API, OTLP/HTTP, remote-write, Loki push, `/metrics` and the web UI. |
+| `server.otlp_grpc_listen` | `host:port`, `:port` or `""` | `:4317` | Listener for OTLP over gRPC. `:port` takes the host of `server.listen`; an empty value turns gRPC off. Uses the same bearer tokens (scope `ingest`) as HTTP. |
 
 ### `storage`
 
