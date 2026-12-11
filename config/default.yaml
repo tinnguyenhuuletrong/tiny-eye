@@ -35,10 +35,12 @@ catalog:
   url: ./data/catalog.ducklake
 
 duckdb:
-  # Pinned extensions shipped next to the binary (`make ext` fills .tools/duckdb_ext; see
-  # docs/deep-dive/operations.md). Empty = DuckDB's default location
-  # (~/.duckdb/extensions) with auto-install from the extension host.
-  extension_dir: ""
+  # Pinned extensions, laid out as <dir>/<duckdb version>/<platform>/*.duckdb_extension and
+  # loaded with auto-install off (see docs/deep-dive/operations.md). {exe_dir} is the directory
+  # of the running binary: a release tarball ships them there; `make ext` fills .tools/duckdb_ext.
+  # Empty, or a directory that does not exist = DuckDB's default location (~/.duckdb/extensions)
+  # with auto-install from the extension host (needs network access).
+  extension_dir: "{exe_dir}/duckdb_ext"
   threads: 4
   memory_limit: 4GB
 

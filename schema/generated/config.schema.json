@@ -97,9 +97,9 @@
       "type": "object",
       "properties": {
         "extension_dir": {
-          "description": "`<dir>/<duckdb version>/<platform>/*.duckdb_extension`; empty = auto-install.",
+          "description": "`<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` stands for the directory\nof the running binary. Empty, or a directory that does not exist, = auto-install.",
           "type": "string",
-          "default": ""
+          "default": "{exe_dir}/duckdb_ext"
         },
         "threads": {
           "type": "integer",
@@ -402,7 +402,7 @@
       "type": "object",
       "properties": {
         "extension_dir": {
-          "description": "`<dir>/<duckdb version>/<platform>/*.duckdb_extension`; empty = auto-install.",
+          "description": "`<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` stands for the directory\nof the running binary. Empty, or a directory that does not exist, = auto-install.",
           "type": "string"
         },
         "threads": {

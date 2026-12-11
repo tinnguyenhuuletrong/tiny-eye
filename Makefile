@@ -126,6 +126,42 @@ s3-down: ## Stop MinIO and drop its volume
 .PHONY: check
 check: ui lint examples-lint test conformance docs ## Everything CI runs: ui, lint, examples-lint, test, conformance, docs (needs Node.js and Bun)
 
+## ---- release
+# What the release workflow (.github/workflows/release.yml) attaches to a GitHub release, built
+# for this machine: the binary (web UI embedded), the pinned DuckDB extensions next to it (the
+# default duckdb.extension_dir, {exe_dir}/duckdb_ext, finds them, so it runs offline), the
+# dashboards, LICENSE and README. install.sh downloads and checks it.
+DIST_NAME := tiny-eye-$(OS)-$(ARCH)
+DIST_EXT  := dist/$(DIST_NAME)/duckdb_ext/$(DUCKDB_VER)/$(DUCK_PLAT)
+.PHONY: dist
+dist: ext build ## Release tarball for this machine: dist/tiny-eye-<os>-<arch>.tar.gz and its .sha256
+	rm -rf dist/$(DIST_NAME) && mkdir -p $(DIST_EXT)
+	cp target/release/tiny-eye LICENSE README.md dist/$(DIST_NAME)/
+	cp -R dashboards dist/$(DIST_NAME)/
+	for e in icu ducklake httpfs postgres_scanner; do cp $(dir $(EXT))$$e.duckdb_extension $(DIST_EXT)/ || exit 1; done
+	cd dist && COPYFILE_DISABLE=1 tar czf $(DIST_NAME).tar.gz $(DIST_NAME) && \
+	  $$(command -v sha256sum || echo shasum -a 256) $(DIST_NAME).tar.gz > $(DIST_NAME).tar.gz.sha256
+	@cat dist/$(DIST_NAME).tar.gz.sha256
+
+# Unpacks the tarball into a scratch dir and starts it from another directory, with HOME there too
+# (no .tools, no ~/.duckdb): it must load the extensions shipped next to it, serve the embedded UI,
+# take a log line and return it from a query.
+DIST_URL := http://127.0.0.1:17070
+.PHONY: dist-test
+dist-test: ## Start the make dist tarball unpacked in a scratch dir (no .tools, no extension download): UI, ingest, query
+	@set -euo pipefail; tmp=$$(mktemp -d); pid=""; trap 'if [ -n "$$pid" ]; then kill $$pid; wait $$pid || true; fi; rm -rf "$$tmp"' EXIT; \
+	tar xzf dist/$(DIST_NAME).tar.gz -C "$$tmp"; mkdir "$$tmp/run"; cd "$$tmp/run"; \
+	HOME="$$tmp" TINY_EYE__SERVER__LISTEN=$(subst http://,,$(DIST_URL)) "$$tmp/$(DIST_NAME)/tiny-eye" > node.log 2>&1 & pid=$$!; \
+	for i in $$(seq 1 120); do curl -sf $(DIST_URL)/healthz >/dev/null && break; kill -0 $$pid || { cat node.log; exit 1; }; sleep 0.5; done; \
+	curl -sf $(DIST_URL)/healthz >/dev/null || { cat node.log; exit 1; }; \
+	if grep -q "extension_dir.*does not exist" node.log || [ -e "$$tmp/.duckdb/extensions" ]; then cat node.log; echo "FAIL: extensions not loaded from next to the binary"; exit 1; fi; \
+	curl -sf $(DIST_URL)/ -o ui.html; grep -q '<div id="app">' ui.html || { echo "FAIL: web UI not embedded"; exit 1; }; \
+	now=$$(date +%s); curl -sf $(DIST_URL)/loki/api/v1/push -H 'Content-Type: application/json' \
+	  -d '{"streams":[{"stream":{"service_name":"dist-test"},"values":[["'$$now'000000000","hello from the tarball"]]}]}'; \
+	curl -sf $(DIST_URL)/api/v1/query -d '{"tqs":"3","id":"t","kind":"log_search","time":{"from":"-15m"},"search":{"logs":[{"field":"body","op":"contains","value":"tarball"}],"order":"desc"},"limit":5}' \
+	  -o q.json; grep -q "hello from the tarball" q.json || { cat q.json; cat node.log; echo "FAIL: query did not return the log line"; exit 1; }; \
+	echo "dist-test ok: $$("$$tmp/$(DIST_NAME)/tiny-eye" --version), extensions from $$tmp/$(DIST_NAME)/duckdb_ext, UI, ingest and query"
+
 ## ---- container
 .PHONY: docker
 docker: ## Build the container image tiny-eye:dev (UI + binary + pinned DuckDB extensions)
@@ -177,4 +213,4 @@ fleet-poc: tools s3-up ## Fleet proof of concept: nodes sharing one bucket (MinI
 
 .PHONY: clean
 clean: ## Remove build output and local state
-	cargo clean; rm -rf .state data
+	cargo clean; rm -rf .state data dist

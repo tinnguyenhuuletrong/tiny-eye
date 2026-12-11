@@ -1,17 +1,104 @@
 ---
 title: Installation
-description: Build tiny-eye from source, with Docker or with Cargo alone, then configure it and store data on disk or S3.
+description: Install a prebuilt tiny-eye release with one command, run the container image, or build from source; then configure it and store data on disk or S3.
 sidebar_position: 2
 ---
 
 import Tabs from "@theme/Tabs";
 import TabItem from "@theme/TabItem";
 
-tiny-eye is built from source with Cargo. Every developer task is a `make` target; `make help`
-lists them. This page covers the build, the configuration layers, where data lives, and how to
-run against S3.
+Install a prebuilt release with the install script, or run the container image. Neither needs
+Rust, Node.js or network access at start. Building from source is the path for development.
+This page also covers the configuration layers, where data lives, and how to run against S3.
 
-## Prerequisites
+## Install
+
+<Tabs groupId="install" queryString>
+<TabItem value="script" label="Install script" default>
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh
+cd ~/.tiny-eye && ./tiny-eye     # UI at http://127.0.0.1:7070, data in ~/.tiny-eye/data
+```
+
+Prebuilt binaries exist for Linux on x86_64 and arm64 (glibc 2.35 or newer: Debian 12, Ubuntu
+22.04, RHEL 9 and later) and for macOS on Apple silicon. Elsewhere (Intel Macs, Alpine, Windows), use
+the container image or build from source.
+
+The script ([`install.sh`](https://github.com/tinnguyenhuuletrong/tiny-eye/blob/main/install.sh))
+needs `curl` or `wget`, `tar` and `sha256sum` or `shasum`. It:
+
+1. picks `tiny-eye-<os>-<arch>.tar.gz` for your machine (`linux-amd64`, `linux-arm64` or
+   `darwin-arm64`) from the latest [GitHub release](https://github.com/tinnguyenhuuletrong/tiny-eye/releases);
+2. checks it against the release's `SHA256SUMS` and stops on a mismatch;
+3. writes `tiny-eye`, `duckdb_ext/`, `LICENSE` and `README.md` into the install directory, and
+   `dashboards/` only if it does not exist yet. Nothing runs as root, and nothing else is touched.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh \
+  | sh -s -- --version v0.1.0 --dir /opt/tiny-eye     # a given release, another directory
+```
+
+`--version` (or `TINY_EYE_VERSION`) picks a release tag; `--dir` (or `TINY_EYE_INSTALL_DIR`) the
+directory, `~/.tiny-eye` by default. The directory must be new, empty or an earlier install: the
+script refuses to write into one that holds other files. Run the script again to upgrade: it replaces the binary and
+the extensions and keeps your dashboards and data. To start `tiny-eye` from anywhere, add the
+directory to your `PATH` or link the binary (`ln -s ~/.tiny-eye/tiny-eye ~/.local/bin/`).
+
+A tarball holds:
+
+```text
+tiny-eye-linux-amd64/
+  tiny-eye                         the binary, web UI embedded
+  duckdb_ext/v2.0.1/linux_amd64/   icu, ducklake, httpfs, postgres_scanner (pinned DuckDB extensions)
+  dashboards/self.yaml             a dashboard of tiny-eye's own metrics
+  LICENSE  README.md
+```
+
+The binary finds the extensions next to itself, from any working directory and through a
+symlink: the default `duckdb.extension_dir` is `{exe_dir}/duckdb_ext`, where `{exe_dir}` is the
+directory of the running binary ([Offline extensions](#offline-extensions)). Data and
+dashboards are found relative to the working directory, like any relative path in the config.
+
+:::note[Downloading by hand]
+Download the tarball and `SHA256SUMS` from the release page, check them with
+`sha256sum -c SHA256SUMS --ignore-missing` (macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`), and unpack.
+A browser download on macOS is quarantined, and the binary is not notarized: clear the flag with
+`xattr -dr com.apple.quarantine tiny-eye-darwin-arm64` before the first start.
+:::
+
+</TabItem>
+<TabItem value="docker" label="Docker">
+
+Every release publishes an amd64 and arm64 image with the web UI embedded and the pinned DuckDB
+extensions inside, in a slim non-root image:
+
+```bash
+docker run -p 7070:7070 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+```
+
+Tags: `:latest` and `:<version>` (for example `:0.1.0`). Data, catalog and WAL live in the `/data`
+volume. Configure it with `-e TINY_EYE__SECTION__KEY=value` (see
+[Configuration](../deep-dive/configuration.md)). More in
+[Operations](../deep-dive/operations.md#containers).
+
+To build the image yourself from a clone:
+
+```bash
+make docker                                             # docker build -t tiny-eye:dev .
+docker run -p 7070:7070 -v tiny-eye-data:/data tiny-eye:dev
+```
+
+:::note[Give Docker 8 GB]
+The build compiles DuckDB, so give Docker at least 8 GB of memory.
+:::
+
+</TabItem>
+</Tabs>
+
+## Build from source
+
+Needed to work on tiny-eye, or on a platform without a prebuilt binary.
 
 | Tool | Why |
 | --- | --- |
@@ -21,10 +108,8 @@ run against S3.
 | Node.js 20+ and npm | Builds the web UI, which `make build` and `make run` embed. Also needed for the docs site. The examples (demo shop, machine agent) need [Bun](https://bun.sh) 1.x instead. Not needed if you build with `cargo` directly. |
 | Docker (optional) | Only for the container image (`make docker`), MinIO for the S3 benchmarks (`make s3-up`) and the demo load test (`make demo-load`). |
 
-## Install
-
-<Tabs groupId="install" queryString>
-<TabItem value="source" label="From source" default>
+<Tabs groupId="source" queryString>
+<TabItem value="make" label="With make" default>
 
 ```bash
 git clone https://github.com/tinnguyenhuuletrong/tiny-eye.git
@@ -39,29 +124,9 @@ make build    # web UI (ui/dist), then the release binary: target/release/tiny-e
 binary is all you need to deploy. DuckDB must be a release build in every profile (its debug
 build aborts when release-built extensions free memory), which `Cargo.toml` already arranges.
 
-</TabItem>
-<TabItem value="docker" label="Docker">
-
-The `Dockerfile` builds the binary with the web UI embedded and the pinned DuckDB extensions, in a
-slim non-root image:
-
-```bash
-make docker                                             # docker build -t tiny-eye:dev .
-docker run -p 7070:7070 -v tiny-eye-data:/data tiny-eye:dev
-```
-
-Data, catalog and WAL live in the `/data` volume. Configure it with `-e TINY_EYE__SECTION__KEY=value`
-(see [Configuration](../deep-dive/configuration.md)). More in [Operations](../deep-dive/operations.md).
-
-:::note[Give Docker 8 GB]
-The build compiles DuckDB, so give Docker at least 8 GB of memory.
-:::
-
-:::info[Prebuilt image]
-On every version tag (`v*`), the release workflow (`.github/workflows/release.yml`) publishes a
-prebuilt amd64 and arm64 image as `ghcr.io/tinnguyenhuuletrong/tiny-eye:<version>` and `:latest`.
-Use it in place of `tiny-eye:dev` once a release exists.
-:::
+`make dist` packs the same tarball the release workflow publishes, for your machine
+(`dist/tiny-eye-<os>-<arch>.tar.gz` and its `.sha256`); `make dist-test` unpacks it in a scratch
+directory and checks that it starts offline, serves the UI and answers a query.
 
 </TabItem>
 <TabItem value="cargo" label="Cargo only (no Node)">
@@ -80,7 +145,7 @@ instead of the web UI. Everything else works the same.
 :::
 
 `make tools` (no Node.js needed) still fetches the pinned DuckDB extensions for offline use; see
-the note under [Run](#run).
+[Offline extensions](#offline-extensions).
 
 </TabItem>
 </Tabs>
@@ -104,22 +169,36 @@ the download happens once.
 ## Run
 
 ```bash
-make run                                        # config/dev.yaml, listens on 127.0.0.1:7070
-./target/release/tiny-eye --config my.yaml      # your own config file
-./target/release/tiny-eye config --config my.yaml   # print the effective config, secrets redacted
+cd ~/.tiny-eye && ./tiny-eye                    # installed with the script: built-in defaults
+make run                                        # from a clone: config/dev.yaml, listens on 127.0.0.1:7070
+tiny-eye --config my.yaml                       # your own config file
+tiny-eye config --config my.yaml                # print the effective config, secrets redacted
 ```
 
-`make run` runs `make tools` and `make build` if needed, then starts the binary with
-`config/dev.yaml`: data under `./data`, a 10 s flush interval, a 2 s checkpoint interval, and
-the DuckDB extensions from `.tools/duckdb_ext`. Relative paths in a config file are
-relative to the working directory, so start the binary from the repository root or use absolute
-paths.
+Without `--config`, the built-in defaults apply: listen on `127.0.0.1:7070`, data under `./data`,
+dashboards from `./dashboards`. Relative paths are relative to the working directory, so start
+the binary from the directory that should hold them (the install directory, or the repository
+root) or use absolute paths.
 
-:::note[Offline extensions]
-The default `duckdb.extension_dir` is empty. In that case DuckDB installs extensions from its
-extension host into `~/.duckdb/extensions` on first start, which needs network access. Point
-`duckdb.extension_dir` at a copy of `.tools/duckdb_ext` to run offline.
-:::
+`make run` runs `make tools` and `make build` if needed, then starts the binary with
+`config/dev.yaml`: a 10 s flush interval, a 2 s checkpoint interval, and the DuckDB extensions
+from `.tools/duckdb_ext`.
+
+### Offline extensions
+
+tiny-eye loads the DuckDB extensions `icu`, `ducklake` and `httpfs` (and `postgres_scanner` for a
+Postgres catalog) pinned to its DuckDB version, from `duckdb.extension_dir`, with DuckDB's
+auto-install turned off:
+
+- **Release tarball:** the default, `{exe_dir}/duckdb_ext`, is the `duckdb_ext/` directory next to
+  the binary. Nothing is downloaded.
+- **Container image:** `/opt/tiny-eye/duckdb_ext`, set by the image.
+- **From source:** `config/dev.yaml` and the examples point at `.tools/duckdb_ext` (`make ext`).
+
+When the directory does not exist (for example `target/release/tiny-eye` started without a
+config), the node logs a warning and DuckDB installs the extensions from its extension host into
+`~/.duckdb/extensions` on first start, which needs network access. An empty `extension_dir` does
+the same without the warning.
 
 ## Configuration layers
 

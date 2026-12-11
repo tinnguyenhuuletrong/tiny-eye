@@ -118,10 +118,11 @@ The spec (§16) lists 20 questions with proposed defaults. tiny-eye uses the pro
 
 A short, ordered view of what is next, based on the gaps above:
 
-1. **Web UI.** Finish the Preact UI (dashboards, Explore, traces, logs) and a build target that embeds it into the binary.
-2. **Beyond the fleet.** OTLP gRPC; `replicated` durability; a read-only laptop node with a read-only storage key. The fleet replaced the spec's cluster roles, lease and hot-tail RPC.
-3. **Alerts and materialized panels (M4).** Evaluator with Alertmanager v2; the [partials design for materialized panels](#materialized-panels) fed from ingest envelopes into `view_partials`, read by both panels and alert rules (phase 1, stored panel points, is built).
-4. **Operability.** Missing self-metrics, `bytes_scanned`, a published container image, licence checks in CI.
-5. **Multi-region (M5):** separate buckets per region and residency.
+1. **Beyond the fleet.** OTLP gRPC; `replicated` durability; a read-only laptop node with a read-only storage key. The fleet replaced the spec's cluster roles, lease and hot-tail RPC.
+2. **Alerts and materialized panels (M4).** Evaluator with Alertmanager v2; the [partials design for materialized panels](#materialized-panels) fed from ingest envelopes into `view_partials`, read by both panels and alert rules (phase 1, stored panel points, is built).
+3. **Operability.** Missing self-metrics, `bytes_scanned`, licence checks in CI, signed and notarized release binaries (and builds for Intel macOS and Windows).
+4. **Multi-region (M5):** separate buckets per region and residency.
+
+The web UI (dashboards, Explore, traces, logs) is built and embedded in the binary. Each version tag publishes prebuilt binaries for Linux (amd64, arm64) and macOS (Apple silicon) with the DuckDB extensions bundled, and the container image ([Installation](../getting-started/installation.mdx)).
 
 See [Testing and evidence](testing-and-evidence.md) for what is proven today.

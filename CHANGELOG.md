@@ -9,6 +9,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). There are
 
 ### Added
 
+- Prebuilt releases: a `v*` tag builds `tiny-eye-<os>-<arch>.tar.gz` for Linux amd64 and arm64
+  and macOS arm64 (binary with the web UI embedded, the pinned DuckDB extensions, dashboards) and
+  attaches them with `SHA256SUMS` to a GitHub release, next to the container image. `install.sh`
+  downloads the right one, checks it and installs it into `~/.tiny-eye`. `make dist` and
+  `make dist-test` build and check the tarball locally.
+- `duckdb.extension_dir` defaults to `{exe_dir}/duckdb_ext` (the directory of the running
+  binary), so a release runs offline from any working directory; a directory that does not exist
+  falls back to DuckDB's auto-install with a warning.
 - Weekly benchmark on GitHub Actions (`.github/workflows/bench.yml`): runs `make bench-all` on a
   GitHub-hosted runner and commits the reports through a pull request it merges itself. Every
   report now opens with a run block (date, commit, machine, link to the run).

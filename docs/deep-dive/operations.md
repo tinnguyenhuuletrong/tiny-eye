@@ -8,11 +8,16 @@ This page is for the person who runs tiny-eye. One process runs ingest, the coor
 
 ## Running a single node
 
+Install a release with the install script (or unpack a release tarball), or build it:
+
 ```bash
-make tools        # once: pinned DuckDB extensions (and Prometheus for tests) into .tools/
-make build        # target/release/tiny-eye
-./target/release/tiny-eye --config /etc/tiny-eye/config.yaml
+curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh -s -- --dir /opt/tiny-eye
+/opt/tiny-eye/tiny-eye --config /etc/tiny-eye/config.yaml
+
+make ext build    # from a clone: pinned DuckDB extensions into .tools/, then target/release/tiny-eye
 ```
+
+See [Installation](../getting-started/installation.mdx) for the platforms and what a release holds.
 
 Command line:
 
@@ -28,7 +33,7 @@ Logs go to stderr; set the level with `RUST_LOG` (default `info`). At start the 
 
 ### Required files and directories
 
-- **DuckDB extensions** `icu`, `ducklake`, `httpfs` (and `postgres_scanner` for a PostgreSQL catalog) for the bundled DuckDB version (v2.0.1). Set `duckdb.extension_dir` to a directory laid out as `<dir>/v2.0.1/<platform>/*.duckdb_extension` (`make tools` fills `.tools/duckdb_ext`). With an empty `extension_dir`, DuckDB downloads them on first start, which needs network access.
+- **DuckDB extensions** `icu`, `ducklake`, `httpfs` (and `postgres_scanner` for a PostgreSQL catalog) for the bundled DuckDB version (v2.0.1), in `duckdb.extension_dir`, laid out as `<dir>/v2.0.1/<platform>/*.duckdb_extension`. A release tarball ships them in `duckdb_ext/` next to the binary, which the default `{exe_dir}/duckdb_ext` finds; the image ships them in `/opt/tiny-eye/duckdb_ext`; `make tools` fills `.tools/duckdb_ext`. When the directory is empty or does not exist, DuckDB downloads them on first start, which needs network access.
 - **Writable paths:** `storage.url` (local mode), `catalog.url`, `ingest.wal_dir`, `fleet.dir`, `materialize.path`, and `dashboards.dir` if dashboards are saved from the UI.
 
 ### systemd
@@ -59,10 +64,11 @@ WantedBy=multi-user.target
 
 The repository's `Dockerfile` builds one image with the web UI embedded and the pinned DuckDB
 extensions inside (`make docker`, tag `tiny-eye:dev`). The release workflow publishes it to
-`ghcr.io/tinnguyenhuuletrong/tiny-eye` for amd64 and arm64 on version tags.
+`ghcr.io/tinnguyenhuuletrong/tiny-eye` for amd64 and arm64 on version tags (`:<version>` and
+`:latest`).
 
 ```bash
-docker run -p 7070:7070 -v tiny-eye-data:/data tiny-eye:dev
+docker run -p 7070:7070 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
 What the image sets for you, through `TINY_EYE__*` environment variables:
@@ -229,7 +235,8 @@ The catalog references data files by URL, so the catalog and the objects must ma
 
 | Symptom | Likely cause | Fix |
 | :--- | :--- | :--- |
-| Start fails with `LOAD ducklake from ... (run make tools)` | Extensions missing for this DuckDB version or platform | Run `make tools`, or point `duckdb.extension_dir` at the right directory |
+| Start fails with `LOAD ducklake from ... (run make tools)` | Extensions missing for this DuckDB version or platform | Install the release again (its `duckdb_ext/` belongs next to the binary), run `make tools`, or point `duckdb.extension_dir` at the right directory |
+| Start logs `duckdb.extension_dir ... does not exist`, then fails with `INSTALL icu` | No extensions next to the binary and no network | Use a release tarball (it ships them), or set `duckdb.extension_dir` to a copy of `.tools/duckdb_ext` |
 | Start fails with `auth token env X is not set` | A `token_env` variable is missing | Export it (for example via `EnvironmentFile`) |
 | Start fails with `unknown key` or `invalid configuration` | Typo in the config file or a `TINY_EYE__` variable | Fix the key; check with `tiny-eye config` |
 | Start fails with `<file> does not validate` | A dashboard YAML is invalid | Fix the listed problems; validate with the dashboard schema in your editor |
