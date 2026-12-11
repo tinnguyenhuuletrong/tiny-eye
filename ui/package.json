@@ -16,10 +16,10 @@
     "uplot": "1.6.32"
   },
   "devDependencies": {
-    "@babel/core": "^7.28.0",
+    "@babel/core": "^7.29.17",
     "@preact/preset-vite": "2.10.6",
     "openapi-typescript": "7.13.0",
     "typescript": "5.9.3",
-    "vite": "8.3.8"
+    "vite": "8.4.1"
   }
 }
