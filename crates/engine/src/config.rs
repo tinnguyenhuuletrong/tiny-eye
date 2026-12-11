@@ -43,7 +43,7 @@ fn resolve_extension_dir(raw: &str, is_default: bool) -> String {
 pub struct Config {
     /// Identity of this node; tenant and region are stamped on every row it ingests.
     pub node: Node,
-    /// HTTP listener (API, OTLP/HTTP, remote-write, Loki push, /metrics).
+    /// Listeners: HTTP (API, OTLP/HTTP, remote-write, Loki push, /metrics) and OTLP/gRPC.
     pub server: Server,
     /// Object storage for Parquet data files and commit envelopes.
     pub storage: Storage,
@@ -92,6 +92,23 @@ impl Node {
 pub struct Server {
     /// `host:port` to listen on.
     pub listen: String,
+    /// OTLP/gRPC listener: `host:port`, `:port` for the host of `listen`, or empty for none.
+    pub otlp_grpc_listen: String,
+}
+
+impl Server {
+    /// The OTLP/gRPC address to bind, if any: `:4317` takes the host of `listen`.
+    pub fn otlp_grpc_addr(&self) -> Option<String> {
+        let g = self.otlp_grpc_listen.trim();
+        match g.strip_prefix(':') {
+            _ if g.is_empty() => None,
+            Some(port) => {
+                let host = self.listen.rsplit_once(':').map_or("127.0.0.1", |(h, _)| h);
+                Some(format!("{host}:{port}"))
+            }
+            None => Some(g.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -157,7 +174,7 @@ pub struct Ingest {
     pub max_sample_age: Dur,
     /// Samples further ahead than this are rejected.
     pub max_sample_future: Dur,
-    /// Above this many buffered bytes ingest answers 429 / RESOURCE_EXHAUSTED.
+    /// Above this many buffered bytes ingest answers 429 (HTTP) / UNAVAILABLE (gRPC).
     pub arena_limit: ByteSize,
     /// Parquet row-group size.
     pub row_group_rows: usize,
@@ -607,6 +624,21 @@ pub fn json_schema() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn otlp_grpc_follows_the_http_host_unless_set() {
+        let s = |listen: &str, grpc: &str| Server { listen: listen.into(), otlp_grpc_listen: grpc.into() }.otlp_grpc_addr();
+        assert_eq!(s("127.0.0.1:7070", ":4317").as_deref(), Some("127.0.0.1:4317"));
+        assert_eq!(s("0.0.0.0:7070", ":4317").as_deref(), Some("0.0.0.0:4317"), "a container listens on every interface");
+        assert_eq!(s("[::1]:7070", ":4317").as_deref(), Some("[::1]:4317"));
+        assert_eq!(s("127.0.0.1:7070", "10.0.0.1:5317").as_deref(), Some("10.0.0.1:5317"));
+        assert_eq!(s("127.0.0.1:7070", ""), None, "empty turns gRPC off");
+        assert_eq!(
+            Config::from_layers(None, &[]).expect("defaults").server.otlp_grpc_addr().as_deref(),
+            Some("127.0.0.1:4317"),
+            "on by default"
+        );
+    }
 
     #[test]
     fn defaults_parse() {

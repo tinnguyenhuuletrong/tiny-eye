@@ -6,8 +6,8 @@ over MCP.
 
 ```
 k6 ──HTTP──► shop-api :3000 ──HTTP──► payments :3001        (Bun + OpenTelemetry JS SDK)
-                 │                         │
-                 └──── OTLP/HTTP protobuf ─┴──► tiny-eye :7070 ──► ./data/demo (Parquet + DuckLake)
+                 │ OTLP/gRPC :4317         │ OTLP/HTTP protobuf :7070
+                 └─────────────────────────┴──► tiny-eye ──► ./data/demo (Parquet + DuckLake)
                                                     ▲
                      dashboards (YAML) · curl/TQS · MCP (Claude Code, Claude Desktop, …)
 ```
@@ -25,7 +25,12 @@ make tools                 # once: pinned DuckDB extensions (+ Prometheus for th
 make demo                  # terminal 1: tiny-eye on :7070 with examples/demo/tiny-eye.yaml
 make demo-app              # terminal 2: shop-api :3000 + payments :3001
 make demo-load             # terminal 3: k6 for 3 minutes (DURATION=10m make demo-load for longer)
+./examples/demo/check-transports.sh   # both OTLP transports delivered spans, logs and metrics
 ```
+
+shop-api exports over OTLP/gRPC and payments over OTLP/HTTP (`app/launch.ts`). If you set
+`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`), both
+use your settings, over one transport.
 
 Data appears within seconds: rows are queryable as soon as they are acknowledged (the hot tail),
 and are flushed to Parquet every 15 s in this config. Check the engine's own counters with

@@ -2,7 +2,7 @@
   "name": "tiny-eye-demo-shop",
   "private": true,
   "type": "module",
-  "description": "Demo shop (shop-api + payments) on Bun, instrumented with OpenTelemetry, sending traces, metrics and logs to tiny-eye over OTLP/HTTP",
+  "description": "Demo shop (shop-api + payments) on Bun, instrumented with OpenTelemetry, sending traces, metrics and logs to tiny-eye over OTLP (HTTP and gRPC)",
   "scripts": {
     "start": "bun launch.ts",
     "typecheck": "tsc --noEmit",
@@ -12,8 +12,11 @@
   },
   "dependencies": {
     "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/exporter-logs-otlp-grpc": "0.301.2",
     "@opentelemetry/exporter-logs-otlp-proto": "0.301.2",
+    "@opentelemetry/exporter-metrics-otlp-grpc": "0.301.2",
     "@opentelemetry/exporter-metrics-otlp-proto": "0.301.2",
+    "@opentelemetry/exporter-trace-otlp-grpc": "0.301.2",
     "@opentelemetry/exporter-trace-otlp-proto": "0.301.2",
     "@opentelemetry/sdk-logs": "3.1.1",
     "@opentelemetry/sdk-metrics": "3.1.1",

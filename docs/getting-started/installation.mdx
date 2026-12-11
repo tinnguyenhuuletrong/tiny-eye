@@ -74,7 +74,7 @@ Every release publishes an amd64 and arm64 image with the web UI embedded and th
 extensions inside, in a slim non-root image:
 
 ```bash
-docker run -p 7070:7070 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
 Tags: `:latest` and `:<version>` (for example `:0.1.0`). Data, catalog and WAL live in the `/data`
@@ -86,7 +86,7 @@ To build the image yourself from a clone:
 
 ```bash
 make docker                                             # docker build -t tiny-eye:dev .
-docker run -p 7070:7070 -v tiny-eye-data:/data tiny-eye:dev
+docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data tiny-eye:dev
 ```
 
 :::note[Give Docker 8 GB]

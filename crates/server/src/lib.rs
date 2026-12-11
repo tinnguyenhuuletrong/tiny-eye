@@ -1,6 +1,7 @@
 //! tiny-eye HTTP server. Routes, auth scopes, response types and MCP tools are generated from
 //! `api/openapi.yaml` (see build.rs); this crate holds the handlers and the protocol decoders.
 
+pub mod grpc;
 pub mod handlers;
 pub mod mcp;
 pub mod receivers;
@@ -98,12 +99,15 @@ pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Respo
     }
 }
 
+/// Largest request body (HTTP) or message (gRPC) a client may send.
+pub const BODY_LIMIT: usize = 64 << 20;
+
 /// The full HTTP app: generated routes + auth + body limit.
 pub fn app(state: AppState) -> axum::Router {
     api::router(state.clone())
         .fallback(web::serve)
         .layer(axum::middleware::from_fn_with_state(state, auth))
-        .layer(axum::extract::DefaultBodyLimit::max(64 << 20))
+        .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
 }
 
 #[cfg(test)]

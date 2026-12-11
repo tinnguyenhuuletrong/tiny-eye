@@ -12,8 +12,8 @@ AI agent over MCP. Everything lives in `examples/demo/`.
 flowchart LR
   K[k6] -->|HTTP| A[shop-api :3000]
   A -->|HTTP| P[payments :3001]
-  A -->|OTLP/HTTP protobuf| T[tiny-eye :7070]
-  P -->|OTLP/HTTP protobuf| T
+  A -->|OTLP/gRPC :4317| T[tiny-eye :7070 / :4317]
+  P -->|OTLP/HTTP protobuf :7070| T
   T --> D[./data/demo: Parquet + DuckLake]
   U[dashboards, curl + TQS, MCP agents] --> T
 ```
@@ -21,8 +21,11 @@ flowchart LR
 Both services are one TypeScript file, `examples/demo/app/server.ts`, on Bun (`Bun.serve`) with the
 OpenTelemetry JS SDK. Bun's HTTP server does not go through `node:http`, so nothing is
 auto-instrumented: the file emits its own server and client spans, propagates the trace context
-between the two services, and records the `http.server.request.duration` metric. The shop has realistic trouble built
-in:
+between the two services, and records the `http.server.request.duration` metric. The two services use the two OTLP
+transports: `shop-api` exports over gRPC (port 4317) and `payments` over HTTP protobuf (port
+7070), so one checkout trace joins spans that arrived both ways. If you set
+`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`) before
+`make demo-app`, both services use your settings, over one transport. The shop has realistic trouble built in:
 
 - search is sometimes slow;
 - about 6 % of card authorizations hit a 1.5 to 2.7 s provider stall, and half of those time out,
@@ -44,6 +47,17 @@ make demo-load             # terminal 3: k6 for 3 minutes
 ```
 
 For a longer run, use `DURATION=10m make demo-load`.
+
+To check that both transports deliver, run `./examples/demo/check-transports.sh` while traffic
+flows. It counts each service's spans, log lines and request-counter value over the last 10
+minutes and fails if any is zero:
+
+```text
+service    transport         spans     logs requests (counter)
+shop-api   gRPC               2468      285               1380
+payments   HTTP/protobuf       552       16                276
+OK: both transports delivered traces, logs and metrics
+```
 
 `make demo` builds the binary (web UI included) and starts it with `examples/demo/tiny-eye.yaml`:
 data under `./data/demo`, a 15 s flush interval, and the dashboards from
@@ -212,8 +226,8 @@ inside a `<data>` block so it is not mistaken for instructions. Details:
 ## Other senders
 
 - **Any OpenTelemetry SDK**: set `OTEL_EXPORTER_OTLP_ENDPOINT=http://<tiny-eye>:7070` and
-  `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` (or `http/json`). gRPC (`:4317`) is not supported
-  yet.
+  `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` (or `http/json`), or
+  `OTEL_EXPORTER_OTLP_ENDPOINT=http://<tiny-eye>:4317` with `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`.
 - **Prometheus, Grafana Alloy, or an OTel Collector scraping `/metrics`**: remote-write to
   `http://<tiny-eye>:7070/api/v1/write`.
 - **Loki clients**: push JSON to `/loki/api/v1/push` (protobuf push is not supported yet).

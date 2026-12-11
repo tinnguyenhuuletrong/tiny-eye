@@ -35,10 +35,15 @@
           "description": "`host:port` to listen on.",
           "type": "string",
           "default": "127.0.0.1:7070"
+        },
+        "otlp_grpc_listen": {
+          "description": "OTLP/gRPC listener: `host:port`, `:port` for the host of `listen`, or empty for none.",
+          "type": "string",
+          "default": ":4317"
         }
       },
       "additionalProperties": false,
-      "description": "HTTP listener (API, OTLP/HTTP, remote-write, Loki push, /metrics)."
+      "description": "Listeners: HTTP (API, OTLP/HTTP, remote-write, Loki push, /metrics) and OTLP/gRPC."
     },
     "storage": {
       "type": "object",
@@ -148,7 +153,7 @@
           "default": "10m"
         },
         "arena_limit": {
-          "description": "Above this many buffered bytes ingest answers 429 / RESOURCE_EXHAUSTED.",
+          "description": "Above this many buffered bytes ingest answers 429 (HTTP) / UNAVAILABLE (gRPC).",
           "$ref": "#/$defs/ByteSize",
           "default": "1GB"
         },
@@ -347,6 +352,10 @@
         "listen": {
           "description": "`host:port` to listen on.",
           "type": "string"
+        },
+        "otlp_grpc_listen": {
+          "description": "OTLP/gRPC listener: `host:port`, `:port` for the host of `listen`, or empty for none.",
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -443,7 +452,7 @@
           "$ref": "#/$defs/Duration"
         },
         "arena_limit": {
-          "description": "Above this many buffered bytes ingest answers 429 / RESOURCE_EXHAUSTED.",
+          "description": "Above this many buffered bytes ingest answers 429 (HTTP) / UNAVAILABLE (gRPC).",
           "$ref": "#/$defs/ByteSize"
         },
         "row_group_rows": {

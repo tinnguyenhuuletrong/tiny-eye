@@ -223,7 +223,11 @@ fn decode<T: Message + Default + serde::de::DeserializeOwned>(content_type: Opti
 /// `{quantile}` + `_sum` + `_count`. Delta temporality and exponential histograms are counted
 /// in the returned `skipped`.
 pub fn otlp_metrics(content_type: Option<&str>, body: &[u8], tenant: &str, region: &str) -> Result<(Rows, usize)> {
-    let req: ExportMetricsServiceRequest = decode(content_type, body)?;
+    Ok(metrics_rows(&decode(content_type, body)?, tenant, region))
+}
+
+/// [`otlp_metrics`] on a decoded request (OTLP/gRPC hands over the message itself).
+pub fn metrics_rows(req: &ExportMetricsServiceRequest, tenant: &str, region: &str) -> (Rows, usize) {
     let mut rows = Rows::default();
     let mut skipped = 0;
     let mut sink = MetricSink { rows: &mut rows, tenant, region };
@@ -335,7 +339,7 @@ pub fn otlp_metrics(content_type: Option<&str>, body: &[u8], tenant: &str, regio
             }
         }
     }
-    Ok((rows, skipped))
+    (rows, skipped)
 }
 
 /// Prometheus formats `le`/`quantile` like Go's `strconv.FormatFloat(f, 'g', -1, 64)` for these values.
@@ -344,7 +348,11 @@ fn fmt_le(v: f64) -> String {
 }
 
 pub fn otlp_traces(content_type: Option<&str>, body: &[u8]) -> Result<Rows> {
-    let req: ExportTraceServiceRequest = decode(content_type, body)?;
+    Ok(traces_rows(&decode(content_type, body)?))
+}
+
+/// [`otlp_traces`] on a decoded request.
+pub fn traces_rows(req: &ExportTraceServiceRequest) -> Rows {
     let mut rows = Rows::default();
     for rs in &req.resource_spans {
         let res = rs.resource.as_ref().map(|r| attrs(&r.attributes)).unwrap_or_default();
@@ -371,7 +379,7 @@ pub fn otlp_traces(content_type: Option<&str>, body: &[u8]) -> Result<Rows> {
             }
         }
     }
-    Ok(rows)
+    rows
 }
 
 fn severity_text_of(n: u8) -> &'static str {
@@ -397,7 +405,11 @@ fn finish_log(mut row: LogsRow) -> LogsRow {
 }
 
 pub fn otlp_logs(content_type: Option<&str>, body: &[u8]) -> Result<Rows> {
-    let req: ExportLogsServiceRequest = decode(content_type, body)?;
+    Ok(logs_rows(&decode(content_type, body)?))
+}
+
+/// [`otlp_logs`] on a decoded request.
+pub fn logs_rows(req: &ExportLogsServiceRequest) -> Rows {
     let mut rows = Rows::default();
     for rl in &req.resource_logs {
         let res = rl.resource.as_ref().map(|r| attrs(&r.attributes)).unwrap_or_default();
@@ -420,7 +432,7 @@ pub fn otlp_logs(content_type: Option<&str>, body: &[u8]) -> Result<Rows> {
             }
         }
     }
-    Ok(rows)
+    rows
 }
 
 // ---------------------------------------------------------------- Loki push (JSON)

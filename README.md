@@ -86,7 +86,7 @@ cd ~/.tiny-eye && ./tiny-eye     # web UI at http://127.0.0.1:7070, data in ~/.t
 Or run the container image (amd64 and arm64):
 
 ```bash
-docker run -p 7070:7070 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
 The [quickstart](docs/getting-started/quickstart.md) sends a metric, a trace and a log line and
@@ -158,14 +158,14 @@ The full docs are at **[tinnguyenhuuletrong.github.io/tiny-eye](https://tinnguye
 
 ## Status
 
-**Works today:** Prometheus remote-write 1.0, OTLP/HTTP metrics, traces and logs
-(protobuf and JSON), Loki JSON push; WAL durability with replay; flush, checkpoint, compaction and
+**Works today:** Prometheus remote-write 1.0, OTLP metrics, traces and logs over HTTP
+(protobuf and JSON) and gRPC, Loki JSON push; WAL durability with replay; flush, checkpoint, compaction and
 retention; TQS 3 with Prometheus staleness semantics; YAML dashboards with save from the UI and
 materialized panels; the web UI; MCP; bearer-token scopes; self-metrics; a fleet of nodes sharing
 one bucket and querying each other's data; prebuilt binaries and a container image on every
 release.
 
-**Not built yet:** separate buckets per region, OTLP gRPC, Loki protobuf push, alerting, a
+**Not built yet:** separate buckets per region, Loki protobuf push, alerting, a
 Grafana data source, native histograms, span events and links. Full list:
 [Limitations and roadmap](docs/deep-dive/limitations-and-roadmap.md).
 
