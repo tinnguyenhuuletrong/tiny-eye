@@ -21,6 +21,7 @@ path = "src/bin/fleet.rs"
 
 [dependencies]
 engine.workspace = true
+mcp-oauth.workspace = true
 tqs.workspace = true
 anyhow.workspace = true
 axum.workspace = true
@@ -33,6 +34,8 @@ prost.workspace = true
 snap.workspace = true
 opentelemetry-proto.workspace = true
 tonic.workspace = true
+tower.workspace = true
+rpassword = "7"
 ureq.workspace = true
 flate2.workspace = true
 rand.workspace = true
@@ -42,6 +45,9 @@ ulid.workspace = true
 duckdb.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+form_urlencoded.workspace = true
+sha2.workspace = true
 jsonschema = { version = "0.62", default-features = false }
 serde_norway.workspace = true
 

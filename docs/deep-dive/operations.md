@@ -25,7 +25,8 @@ Command line:
 | :--- | :--- |
 | `tiny-eye [--config <file>]` | Run the node. `--role all` is accepted; any other role is refused. |
 | `tiny-eye config [--config <file>]` | Print the effective configuration (secrets redacted) and exit. |
-| `tiny-eye mcp --url <node> [--token-env VAR]` | Run the stdio MCP bridge against a running node. |
+| `tiny-eye mcp --url <node> [--token-env VAR]` | Run the stdio MCP bridge against a running node (clients that speak HTTP use the node's `/mcp` instead). |
+| `tiny-eye hash-password` | Print an Argon2id hash for `auth.oauth.accounts[].password_hash`. Asks twice without echo on a terminal, otherwise reads one line from stdin. |
 | `tiny-eye schemas [--root .]` | Write the generated grammars (developers). |
 | `tiny-eye --help` / `--version` | Print the usage or the version. An unknown flag or command is refused with a pointer to `--help`, so a typo never starts a node with the defaults. |
 

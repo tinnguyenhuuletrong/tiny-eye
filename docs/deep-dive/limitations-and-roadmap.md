@@ -12,8 +12,8 @@ tiny-eye implements the specification's milestone M1 (single-node metrics) and m
 
 - `traces_index` (a per-trace summary table for faster trace search).
 - A read-only laptop / agent mode. A laptop can instead run a normal node in the [fleet](../examples/run-a-fleet.md) and read the published catalog copies. It is a full node: anything sent to it is written under its own prefix, and it needs read, write and delete access like any node. Running it with a read-only storage key is not tested.
-- MCP over streamable HTTP; only the stdio bridge (`tiny-eye mcp`) exists.
-- The MCP tools `get_trace_waterfall`, `search_logs`, `correlate_anomalies` and `save_panel`. The first two are covered by `run_tqs` with `kind: trace` and `kind: log_search`.
+- The MCP tool `correlate_anomalies`. MCP over streamable HTTP has no server-sent events: answers are single JSON responses, and nothing is pushed (no progress or list-changed notifications).
+- OAuth sign-in has only built-in accounts; an upstream OpenID Connect login is an `IdentityProvider` still to write. OAuth state is per node: in a fleet, a connector signs in to one node.
 - Span events and links are not stored.
 
 ### M3: cluster, replaced by the fleet

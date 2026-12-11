@@ -135,37 +135,81 @@ pub async fn get_dashboard(State(st): State<AppState>, Path(id): Path<String>) -
     }
 }
 
+fn bad(ps: Vec<tqs::Problem>) -> Response {
+    (StatusCode::BAD_REQUEST, Json(problems(ps))).into_response()
+}
+
+fn problem(code: &'static str, path: &str, message: String) -> Response {
+    bad(vec![tqs::Problem { code, path: path.into(), message }])
+}
+
 /// The UI's new state of a dashboard → validated → `<dashboards dir>/<id>.yaml` → served.
 pub async fn save_dashboard(State(st): State<AppState>, Path(id): Path<String>, body: String) -> Response {
-    let bad = |ps: Vec<tqs::Problem>| (StatusCode::BAD_REQUEST, Json(problems(ps))).into_response();
     let d: engine::dashboards::Dashboard = match serde_json::from_str(&body) {
         Ok(d) => d,
-        Err(e) => return bad(vec![tqs::Problem { code: "schema", path: "$".into(), message: e.to_string() }]),
+        Err(e) => return problem("schema", "$", e.to_string()),
     };
     if d.id != id {
-        return bad(vec![tqs::Problem {
-            code: "id",
-            path: "id".into(),
-            message: format!("body id {:?} differs from the URL id {id:?}", d.id),
-        }]);
+        return problem("id", "id", format!("body id {:?} differs from the URL id {id:?}", d.id));
     }
+    persist(&st, id, move |_| d).await
+}
+
+/// One panel added or replaced (by `query.id`); the dashboard is created if it does not exist.
+pub async fn save_panel(State(st): State<AppState>, Path((id, panel_id)): Path<(String, String)>, body: String) -> Response {
+    let panel: engine::dashboards::Panel = match serde_json::from_str(&body) {
+        Ok(p) => p,
+        Err(e) => return problem("schema", "$", e.to_string()),
+    };
+    if panel.query.get("id").and_then(|v| v.as_str()) != Some(panel_id.as_str()) {
+        return problem("id", "query.id", format!("the panel's query.id must equal the URL panel id {panel_id:?}"));
+    }
+    persist(&st, id.clone(), move |current| {
+        let mut d = current.cloned().unwrap_or_else(|| engine::dashboards::Dashboard {
+            id: id.clone(),
+            title: id.clone(),
+            vars: Default::default(),
+            panels: vec![],
+        });
+        match d.panels.iter_mut().find(|p| p.query.get("id") == panel.query.get("id")) {
+            Some(slot) => *slot = panel,
+            None => d.panels.push(panel),
+        }
+        d
+    })
+    .await
+}
+
+/// Builds dashboard `id`'s new state from its current one (`None` if new), validates it, writes
+/// `<dashboards dir>/<id>.yaml` and serves it. One write lock spans the read, the file write and
+/// the in-memory replace: concurrent saves are serialised, none is lost, and readers never see
+/// memory and file disagree.
+async fn persist(
+    st: &AppState,
+    id: String,
+    next: impl FnOnce(Option<&engine::dashboards::Dashboard>) -> engine::dashboards::Dashboard + Send + 'static,
+) -> Response {
     let dir = st.node.cfg.dashboards.dir.clone();
-    let (ds, d2, node) = (st.dashboards.clone(), d.clone(), st.node.clone());
-    // One write lock across the file write and the in-memory replace: concurrent saves are
-    // serialised and readers never see memory and file disagree.
-    let saved = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, SaveError> {
+    let (ds, node) = (st.dashboards.clone(), st.node.clone());
+    let saved = tokio::task::spawn_blocking(move || -> Result<(engine::dashboards::Dashboard, std::path::PathBuf), SaveError> {
         let mut ds = ds.write().unwrap_or_else(|e| e.into_inner());
-        let path = engine::dashboards::save(&dir, &d2)?;
-        match ds.iter_mut().find(|x| x.id == d2.id) {
-            Some(slot) => *slot = d2,
-            None => ds.push(d2),
+        // Not loaded at start: its file may have appeared since; build on it, never over it.
+        let fresh = match ds.iter().any(|x| x.id == id) {
+            true => None,
+            false => engine::dashboards::read(&dir, &id),
+        };
+        let d = next(ds.iter().find(|x| x.id == id).or(fresh.as_ref()));
+        let path = engine::dashboards::save(&dir, &d)?;
+        match ds.iter_mut().find(|x| x.id == d.id) {
+            Some(slot) => *slot = d.clone(),
+            None => ds.push(d.clone()),
         }
         node.set_materialized(engine::dashboards::materialized(&ds));
-        Ok(path)
+        Ok((d, path))
     })
     .await;
     match saved {
-        Ok(Ok(path)) => {
+        Ok(Ok((d, path))) => {
             tracing::info!(dashboard = %d.id, file = %path.display(), "dashboard saved");
             Json(to_api(&d)).into_response()
         }
@@ -224,6 +268,40 @@ pub async fn otlp_logs(State(st): State<AppState>, headers: HeaderMap, body: Byt
 pub async fn loki_push(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let rows = receivers::decompress(hdr(&headers, header::CONTENT_ENCODING), &body).and_then(|b| receivers::loki_push(&b));
     admit(&st, rows, StatusCode::NO_CONTENT).await
+}
+
+/// MCP over streamable HTTP (SPEC §10): one JSON-RPC message in, one JSON response out (`202`
+/// for a notification). Tool calls run in-process through the same router with the caller's
+/// `Authorization`, so they get the API's validation and that token's scopes.
+pub async fn mcp_http(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    // A browser page from another site must not drive the node through a rebound DNS name.
+    if let Some(origin) = hdr(&headers, header::ORIGIN)
+        && !crate::origin_allowed(origin, &st.node.cfg.server.public_url)
+    {
+        return (StatusCode::FORBIDDEN, "Origin not allowed\n").into_response();
+    }
+    let rpc_error =
+        |code: i64, message: &str| Json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}}));
+    let msg: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return rpc_error(-32700, "parse error").into_response(),
+    };
+    if !msg.is_object() {
+        return rpc_error(-32600, "one JSON-RPC message per request (batches are not supported)").into_response();
+    }
+    let auth = hdr(&headers, header::AUTHORIZATION).map(String::from);
+    let scopes = st.scopes(auth.as_deref());
+    let backend = crate::Local { app: crate::app(st.clone()), auth };
+    match crate::mcp::handle(&backend, &msg, scopes.as_deref()).await {
+        Some(r) => Json(r).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// No server-initiated stream: `405`, which the streamable HTTP transport allows for `GET`.
+pub async fn mcp_http_stream() -> Response {
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")], "this server sends no event stream; POST JSON-RPC messages\n")
+        .into_response()
 }
 
 #[cfg(test)]

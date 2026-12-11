@@ -75,19 +75,11 @@ impl LogsService for Otlp {
 /// Bearer-token auth for gRPC: the same tokens as HTTP (`auth.tokens`), sent as `authorization`
 /// metadata; every service needs `ingest` (or `admin`). Failures are gRPC statuses, not HTTP codes.
 async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
-    if st.tokens.is_empty() {
-        return next.run(req).await;
-    }
-    let scopes = req
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .and_then(|t| st.tokens.get(t));
-    let status = match scopes {
-        None => Status::unauthenticated("missing or unknown bearer token"),
-        Some(s) if s.contains(&Scope::Ingest) || s.contains(&Scope::Admin) => return next.run(req).await,
-        Some(_) => Status::permission_denied("this token lacks the ingest scope"),
+    let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok());
+    let status = match st.caller(header) {
+        c if c.allows(Scope::Ingest) => return next.run(req).await,
+        crate::Caller::Unknown => Status::unauthenticated("missing or unknown bearer token"),
+        _ => Status::permission_denied("this token lacks the ingest scope"),
     };
     status.into_http::<axum::body::Body>().into_response()
 }

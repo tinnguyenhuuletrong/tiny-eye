@@ -7,7 +7,8 @@ DuckLake catalog → queried with TQS 3 (closed JSON schema compiled to DuckDB S
 ## Principles
 
 1. **Keep it simple.** The smallest design that meets the spec and its evidence. No layer,
-   trait, crate or config knob without a second user. Three crates: `tqs`, `engine`, `server`.
+   trait, crate or config knob without a second user. Three crates: `tqs`, `engine`, `server`
+   (plus `mcp-oauth`, kept separate so other MCP servers can reuse it).
 2. **One source of truth, generated everywhere else.** Never hand-write what a definition
    already says:
    | Definition | Generates |
