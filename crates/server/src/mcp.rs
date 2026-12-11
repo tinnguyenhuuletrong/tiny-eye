@@ -42,7 +42,7 @@ const DASHBOARD_URI: &str = "tiny-eye://dashboards/";
 /// from `ui/mcp-app.html`, which hosts such as Claude and ChatGPT show in a sandboxed frame with
 /// the result of every tool marked `app: true` in openapi.yaml.
 pub const APP_URI: &str = "ui://tiny-eye/view.html";
-const APP_MIME: &str = "text/html;profile=mcp-app";
+pub const APP_MIME: &str = "text/html;profile=mcp-app";
 
 /// The view's HTML, when the web UI was built into this binary (`make ui`); without it the tools
 /// do not point at a view.
@@ -157,8 +157,9 @@ pub fn tools_for(scopes: Option<&[Scope]>, view: bool) -> Value {
             "inputSchema": serde_json::from_str::<Value>(t.input_schema).unwrap_or(json!({"type": "object"})),
         });
         if t.app && view {
-            // The standard key, its older flat spelling, and ChatGPT's name for it.
-            tool["_meta"] = json!({"ui": {"resourceUri": APP_URI}, "ui/resourceUri": APP_URI, "openai/outputTemplate": APP_URI});
+            // The standard key and its older flat spelling. Not ChatGPT's `openai/outputTemplate`:
+            // that names a `text/html+skybridge` page for its own runtime; ChatGPT reads this key.
+            tool["_meta"] = json!({"ui": {"resourceUri": APP_URI}, "ui/resourceUri": APP_URI});
         }
         tool
     }).collect::<Vec<_>>()})

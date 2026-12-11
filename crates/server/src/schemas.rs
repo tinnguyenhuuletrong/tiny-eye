@@ -92,11 +92,13 @@ fn mcp_markdown(tools: &Value) -> String {
         "\n## Instructions sent to agents\n\nThe `initialize` answer carries this primer (`api/mcp-instructions.md`):\n\n```text\n",
     );
     md.push_str(crate::mcp::INSTRUCTIONS.trim_end());
-    md.push_str(
+    md.push_str(&format!(
         "\n```\n\n## Resources\n\n`tiny-eye://docs/query-cookbook` and `tiny-eye://docs/tqs-reference` (the docs pages, as markdown), \
-                 `tiny-eye://dashboards/<id>` for every loaded dashboard (its panels' TQS documents), \
-                 and `ui://tiny-eye/view.html` (`text/html;profile=mcp-app`), the MCP App view.\n",
-    );
+         `tiny-eye://dashboards/<id>` for every loaded dashboard (its panels' TQS documents), \
+         and `{}` (`{}`), the MCP App view.\n",
+        crate::mcp::APP_URI,
+        crate::mcp::APP_MIME
+    ));
     md
 }
 

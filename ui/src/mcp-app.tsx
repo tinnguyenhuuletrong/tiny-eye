@@ -35,10 +35,20 @@ function post(msg: Json) {
   window.parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
 }
 
+/** How long to wait for the host's answer before giving up on a request. */
+const ANSWER_MS = 30_000;
+
 function request<T>(method: string, params: Json): Promise<T> {
   const id = nextId++;
   post({ id, method, params });
-  return new Promise<T>((resolve, reject) => pending.set(id, { resolve: v => resolve(v as T), reject }));
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`the host did not answer ${method}`));
+    }, ANSWER_MS);
+    const done = (f: () => void) => { clearTimeout(timer); f(); };
+    pending.set(id, { resolve: v => done(() => resolve(v as T)), reject: e => done(() => reject(e)) });
+  });
 }
 
 window.addEventListener("message", e => {
@@ -88,6 +98,11 @@ function dataBlock(r: ToolResult): { status: number; body: unknown } {
   try { return { status: +m[1], body: JSON.parse(raw) }; } catch { return { status: +m[1], body: raw }; }
 }
 
+/** A host that does not proxy tool calls: anything more (a log line's trace) is asked for in the chat. */
+function noHost(): void {
+  setTransport(async () => { throw new ApiError(0, [], "This host does not let the view load more data; ask for it in the chat."); });
+}
+
 /** The web UI's API calls, made as tool calls through the host. */
 function viaHost(): void {
   setTransport(async (method, path, body) => {
@@ -112,6 +127,24 @@ function viaHost(): void {
 function unwrap(sc?: Json): unknown {
   if (sc && Object.keys(sc).length === 1 && "value" in sc) return sc.value;
   return sc;
+}
+
+/**
+ * The TQS document behind a result, which says how to draw it: from the result's `_meta`, else
+ * the tool's arguments when they are one (run_tqs), else guessed from the rows' columns (a host
+ * may pass on `structuredContent` but not `_meta`, and a shortcut's arguments are not a query).
+ */
+function queryOf(result: ToolResult, input: Json | null, d: QueryResponse): Tqs {
+  const meta = result._meta?.["tiny-eye/query"] as Tqs | undefined;
+  if (meta?.kind) return meta;
+  if (input && typeof input.kind === "string") return input as unknown as Tqs;
+  const row = d.rows[0] ?? {};
+  const kind = "depth" in row && "span_name" in row ? "trace"
+    : "pattern_hash" in row ? "log_patterns"
+    : "severity_text" in row ? "log_search"
+    : "root_span" in row ? "trace_search"
+    : d.rows.length ? "spans_table" : "timeseries";
+  return { tqs: "3", id: kind === "trace" ? "waterfall" : "result", kind } as unknown as Tqs;
 }
 
 // ---- the views -------------------------------------------------------------------------------
@@ -171,7 +204,7 @@ function App() {
     })
       .then(init => {
         applyTheme(init.hostContext?.theme);
-        if (init.hostCapabilities?.serverTools) { viaHost(); setLive(true); }
+        if (init.hostCapabilities?.serverTools) { viaHost(); setLive(true); } else noHost();
         post({ method: "ui/notifications/initialized", params: {} });
         setReady(true);
         reportSize();
@@ -185,8 +218,8 @@ function App() {
   const sc = unwrap(result.structuredContent) as Json | undefined;
   if (sc && Array.isArray(sc.panels)) return <DashboardView dash={sc as unknown as Dashboard} live={live} />;
   if (sc && Array.isArray(sc.series) && Array.isArray(sc.rows)) {
-    const doc = (result._meta?.["tiny-eye/query"] ?? input) as Tqs | null;
-    if (doc) return <QueryView doc={doc} d={sc as unknown as QueryResponse} />;
+    const d = sc as unknown as QueryResponse;
+    return <QueryView doc={queryOf(result, input, d)} d={d} />;
   }
   return <div class="app-view"><Empty>Nothing to draw for this result.</Empty></div>;
 }

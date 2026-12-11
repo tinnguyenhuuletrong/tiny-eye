@@ -189,7 +189,7 @@ async fn an_agent_works_over_http() {
         if let Some(html) = server::mcp::app_html() {
             for t in ["run_tqs", "get_trace_waterfall", "search_logs", "get_dashboard"] {
                 assert_eq!(meta(t)["ui"]["resourceUri"], server::mcp::APP_URI, "{t}");
-                assert_eq!(meta(t)["openai/outputTemplate"], server::mcp::APP_URI, "{t}");
+                assert_eq!(meta(t)["ui/resourceUri"], server::mcp::APP_URI, "{t}");
             }
             for t in ["validate_tqs", "discover_telemetry_catalog", "list_dashboards"] {
                 assert!(meta(t).is_null(), "{t} has nothing to draw");
