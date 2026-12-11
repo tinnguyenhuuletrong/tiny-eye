@@ -2,7 +2,8 @@
 //! clients (Claude and ChatGPT connectors, Claude Code, the MCP Inspector) can connect:
 //!
 //! - discovery: protected-resource metadata (RFC 9728) and authorization-server metadata (RFC 8414);
-//! - dynamic client registration (RFC 7591) for public clients;
+//! - client ID metadata documents (draft-ietf-oauth-client-id-metadata-document), which MCP
+//!   prefers and Claude uses by default, and dynamic client registration (RFC 7591);
 //! - the authorization-code grant with PKCE S256 only, bound to the resource (RFC 8707);
 //! - opaque access tokens, refresh tokens rotated on every use (reuse revokes the grant), and
 //!   revocation (RFC 7009).
@@ -20,6 +21,7 @@
 //! kept only as SHA-256 hashes.
 
 mod accounts;
+mod cimd;
 mod page;
 
 pub use accounts::{Account, Accounts, hash_password};
@@ -64,6 +66,10 @@ pub struct Settings {
     pub store: Option<PathBuf>,
     /// Shown on the login page.
     pub service_name: String,
+    /// Tests only: fetch client metadata documents from `http://` loopback addresses. Never
+    /// set this in production: it lets a client_id point at this machine.
+    #[doc(hidden)]
+    pub test_loopback_client_documents: bool,
 }
 
 impl Settings {
@@ -120,6 +126,10 @@ struct Client {
     redirect_uris: Vec<String>,
     created_s: u64,
     last_used_s: u64,
+    /// The client_id's host, for a client from a metadata document: shown on the consent page,
+    /// since that host vouches for the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +152,7 @@ struct RefreshToken {
 #[derive(Debug, Clone)]
 struct Login {
     client_id: String,
+    client_name: String,
     redirect_uri: String,
     state: Option<String>,
     challenge: String,
@@ -178,6 +189,7 @@ pub struct OAuth<P> {
     settings: Settings,
     provider: P,
     live: Mutex<Live>,
+    documents: cimd::Documents,
 }
 
 fn now_s() -> u64 {
@@ -235,6 +247,22 @@ fn redirect_uri_ok(uri: &str) -> bool {
     }
 }
 
+/// Whether a requested redirect URI matches a registered one: exactly, or, for `http` on a
+/// loopback host, with any port (RFC 8252 §7.3: native apps pick a free port at run time).
+fn redirect_matches(registered: &str, requested: &str) -> bool {
+    fn without_port(uri: &str) -> Option<String> {
+        let rest = uri.strip_prefix("http://")?;
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(end);
+        let host = match authority.strip_prefix('[') {
+            Some(v6) => format!("[{}]", v6.split(']').next()?),
+            None => authority.split(':').next()?.to_string(),
+        };
+        matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]").then(|| format!("http://{host}{tail}"))
+    }
+    registered == requested || without_port(registered).is_some_and(|r| without_port(requested).is_some_and(|q| q == r))
+}
+
 /// The host part of a redirect URI, for the consent page ("you will return to …").
 fn destination(uri: &str) -> String {
     let rest = uri.split_once("://").map_or(uri, |(_, r)| r);
@@ -261,7 +289,8 @@ impl<P: IdentityProvider> OAuth<P> {
             }
             _ => Saved::default(),
         };
-        Ok(Arc::new(OAuth { settings, provider, live: Mutex::new(Live { saved, ..Default::default() }) }))
+        let documents = cimd::Documents::new(settings.test_loopback_client_documents);
+        Ok(Arc::new(OAuth { settings, provider, live: Mutex::new(Live { saved, ..Default::default() }), documents }))
     }
 
     pub fn settings(&self) -> &Settings {
@@ -359,6 +388,7 @@ impl<P: IdentityProvider> OAuth<P> {
             "revocation_endpoint_auth_methods_supported": ["none"],
             "scopes_supported": s.settings.scopes,
             "authorization_response_iss_parameter_supported": true,
+            "client_id_metadata_document_supported": true,
         }))
         .into_response()
     }
@@ -407,9 +437,10 @@ impl<P: IdentityProvider> OAuth<P> {
                     None => return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "too many registered clients"),
                 }
             }
-            live.saved
-                .clients
-                .insert(id.clone(), Client { name: name.clone(), redirect_uris: uris.clone(), created_s: now, last_used_s: now });
+            live.saved.clients.insert(
+                id.clone(),
+                Client { name: name.clone(), redirect_uris: uris.clone(), created_s: now, last_used_s: now, host: None },
+            );
             s.save(&live);
         }
         tracing::info!(client = %name, "OAuth client registered");
@@ -447,15 +478,23 @@ impl<P: IdentityProvider> OAuth<P> {
         let (Some(client_id), Some(redirect_uri)) = (get("client_id"), get("redirect_uri")) else {
             return page::error(&s.settings.service_name, "This sign-in link is incomplete (client_id and redirect_uri are required).");
         };
-        // Touched, so a client in the middle of a sign-in is never the one evicted.
-        let client = s.lock().saved.clients.get_mut(client_id).map(|c| {
-            c.last_used_s = now_s();
-            c.clone()
-        });
-        let Some(client) = client else {
-            return page::error(&s.settings.service_name, "This application is not registered here. Add the connector again.");
+        let client = if cimd::is_document(client_id) {
+            match s.documents.get(client_id, &s.settings.issuer).await {
+                Ok(c) => c,
+                Err(e) => return page::error(&s.settings.service_name, &e),
+            }
+        } else {
+            // Touched, so a client in the middle of a sign-in is never the one evicted.
+            let client = s.lock().saved.clients.get_mut(client_id).map(|c| {
+                c.last_used_s = now_s();
+                c.clone()
+            });
+            let Some(client) = client else {
+                return page::error(&s.settings.service_name, "This application is not registered here. Add the connector again.");
+            };
+            client
         };
-        if !client.redirect_uris.iter().any(|u| u == redirect_uri) {
+        if !client.redirect_uris.iter().any(|u| redirect_matches(u, redirect_uri)) {
             return page::error(&s.settings.service_name, "This sign-in link returns to an address the application did not register.");
         }
         // From here errors go back to the client.
@@ -480,8 +519,13 @@ impl<P: IdentityProvider> OAuth<P> {
             return Self::redirect_error(redirect_uri, "invalid_scope", state);
         }
         let login_id = random();
+        let client_name = match &client.host {
+            Some(h) => format!("{} ({h})", client.name),
+            None => client.name.clone(),
+        };
         let login = Login {
             client_id: client_id.into(),
+            client_name,
             redirect_uri: redirect_uri.into(),
             state: state.map(String::from),
             challenge: challenge.into(),
@@ -502,9 +546,15 @@ impl<P: IdentityProvider> OAuth<P> {
         }
         match s.provider.begin(&login_id) {
             Begin::Redirect(url) => Redirect::to(&url).into_response(),
-            Begin::Form(fields) => {
-                page::login(&s.settings.service_name, &client.name, &destination(redirect_uri), &login.scopes, &login_id, &fields, None)
-            }
+            Begin::Form(fields) => page::login(
+                &s.settings.service_name,
+                &login.client_name,
+                &destination(redirect_uri),
+                &login.scopes,
+                &login_id,
+                &fields,
+                None,
+            ),
         }
     }
 
@@ -556,7 +606,7 @@ impl<P: IdentityProvider> OAuth<P> {
                 if !live.logins.contains_key(login_id) {
                     return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application.");
                 }
-                let client = live.saved.clients.get(&login.client_id).map(|c| c.name.clone()).unwrap_or_default();
+                let client = login.client_name.clone();
                 drop(live);
                 return match self.provider.begin(login_id) {
                     Begin::Form(fields) => page::login(
@@ -768,6 +818,16 @@ mod tests {
         ] {
             assert!(!redirect_uri_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn loopback_redirects_may_use_any_port() {
+        assert!(redirect_matches("http://127.0.0.1/cb", "http://127.0.0.1:53121/cb"));
+        assert!(redirect_matches("http://localhost:1/cb?x=1", "http://localhost:2/cb?x=1"));
+        assert!(redirect_matches("http://[::1]/cb", "http://[::1]:8080/cb"));
+        assert!(!redirect_matches("http://127.0.0.1/cb", "http://127.0.0.1:1/other"), "the path must match");
+        assert!(!redirect_matches("https://claude.ai/cb", "https://claude.ai:444/cb"), "only loopback http");
+        assert!(!redirect_matches("http://localhost/cb", "http://localhost.evil/cb"));
     }
 
     #[test]

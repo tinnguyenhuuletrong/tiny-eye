@@ -9,7 +9,7 @@ include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
 /// Paths the UI owns: everything outside the API and the ingest endpoints.
 pub fn is_ui_path(path: &str) -> bool {
-    !["/api/", "/v1/", "/loki/"].iter().any(|p| path.starts_with(p))
+    !["/api/", "/v1/", "/loki/", "/.well-known/", "/oauth/"].iter().any(|p| path.starts_with(p))
 }
 
 pub async fn serve(uri: Uri) -> Response {
