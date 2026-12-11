@@ -51,7 +51,7 @@ pub fn error(service: &str, message: &str) -> Response {
 
 pub fn login(
     service: &str,
-    client: &str,
+    (client, client_host): (&str, Option<&str>),
     destination: &str,
     scopes: &[String],
     login_id: &str,
@@ -62,7 +62,12 @@ pub fn login(
     for s in scopes {
         b.push_str(&format!("<li>{}</li>", esc(s)));
     }
-    b.push_str(&format!("</ul><p class=muted>After you sign in you return to <b>{}</b>.</p>", esc(destination)));
+    // The name is the client's own claim; only a metadata document's host is checked. Say which.
+    let who = match client_host {
+        Some(h) => format!("Identified by its registration at <b>{}</b>.", esc(h)),
+        None => "This application registered itself here; nothing confirms its name.".to_string(),
+    };
+    b.push_str(&format!("</ul><p class=muted>{who} After you sign in you return to <b>{}</b>.</p>", esc(destination)));
     if let Some(p) = problem {
         b.push_str(&format!("<p class=err>{}</p>", esc(p)));
     }
