@@ -170,14 +170,17 @@ and `admin` only, never `ingest`.
 
 **4. Add the connector** with the URL `https://tiny-eye.example.com/mcp`:
 
-- **Claude**: Settings → Connectors → Add custom connector.
+- **Claude**: Customize → Connectors (claude.ai/plugins) → Add custom connector. Keep the sign-in
+  method OAuth; either OAuth client works ("Claude's OAuth client (CIMD)", the default, or
+  dynamic registration).
 - **ChatGPT**: Settings → Apps & Connectors → Advanced → Developer mode, then Create (connector
   URL, authentication OAuth).
 - **Claude Code**: `claude mcp add --transport http tiny-eye https://tiny-eye.example.com/mcp`,
   then `/mcp` in a session to sign in.
 
 The client finds everything else itself. Its first call gets `401` with a pointer to the
-metadata. The client registers itself and opens tiny-eye's sign-in page. You sign in and allow
+metadata. The client identifies itself (Claude by the URL of its published metadata document,
+others by registering) and opens tiny-eye's sign-in page. You sign in and allow
 access. The client then holds tokens that it refreshes on its own.
 
 ```mermaid
@@ -188,7 +191,7 @@ sequenceDiagram
   C->>N: POST /mcp
   N-->>C: 401, WWW-Authenticate: resource_metadata=…
   C->>N: GET /.well-known/oauth-protected-resource/mcp, /.well-known/oauth-authorization-server
-  C->>N: POST /oauth/register (its redirect URI)
+  C->>N: client_id = URL of its metadata document (N fetches it), or POST /oauth/register
   C->>U: open /oauth/authorize (PKCE challenge)
   U->>N: account + password, Allow
   N-->>U: redirect to the connector with a code

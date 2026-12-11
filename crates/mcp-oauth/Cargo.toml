@@ -19,6 +19,10 @@ base64.workspace = true
 form_urlencoded.workspace = true
 getrandom.workspace = true
 sha2.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+ureq.workspace = true
 
 [lints]
 workspace = true

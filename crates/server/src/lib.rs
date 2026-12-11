@@ -125,6 +125,7 @@ fn oauth(cfg: &Config) -> anyhow::Result<Option<Arc<mcp_oauth::OAuth<mcp_oauth::
         refresh_ttl: o.refresh_token_ttl.0,
         store: (!o.store.is_empty()).then(|| o.store.clone().into()),
         service_name: format!("tiny-eye ({})", cfg.node.id),
+        test_loopback_client_documents: false,
     };
     Ok(Some(mcp_oauth::OAuth::new(settings, accounts)?))
 }
@@ -160,6 +161,8 @@ fn required_scope(method: &str, path: &str) -> Scope {
         })
         .map(|op| op.scope)
         .or_else(|| mcp_oauth::is_endpoint(path).then_some(Scope::Public))
+        // Discovery documents are public; the ones this node does not serve are a plain 404.
+        .or_else(|| path.starts_with("/.well-known/").then_some(Scope::Public))
         // The web UI's static files are public (they hold no data); any other unknown route,
         // including every unknown /api path, fails closed.
         .unwrap_or(if method == "GET" && web::is_ui_path(path) { Scope::Public } else { Scope::Admin })

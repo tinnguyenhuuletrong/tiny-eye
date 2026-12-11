@@ -186,6 +186,11 @@ fn flow(url: &str) {
     assert_eq!(asm["code_challenge_methods_supported"], json!(["S256"]));
     assert_eq!(asm["token_endpoint"], format!("{url}/oauth/token"));
     assert_eq!(get(&format!("{url}/.well-known/oauth-authorization-server")).header("access-control-allow-origin"), "*");
+    assert_eq!(asm["client_id_metadata_document_supported"], true);
+    // A discovery document this node does not serve is a 404, not the web UI's page (clients
+    // probing for OpenID Connect must not get HTML).
+    let oidc = get(&format!("{url}/.well-known/openid-configuration"));
+    assert_eq!(oidc.status, 404, "{}", oidc.body);
 
     // 2. Registration: public clients, safe redirect URIs only.
     let bad = read(agent().post(&format!("{url}/oauth/register")).send_json(json!({"redirect_uris": ["http://evil.example/cb"]})));
@@ -197,6 +202,7 @@ fn flow(url: &str) {
     let page = get(&authorize_url(url, &client, CALLBACK));
     assert_eq!(page.status, 200);
     assert!(page.body.contains("Claude &lt;script&gt;") && !page.body.contains("<script>"), "{}", page.body);
+    assert!(page.body.contains("registered itself here; nothing confirms its name"), "a self-registered name is marked as such");
     assert_eq!(page.header("x-frame-options"), "DENY");
     assert!(page.header("content-security-policy").contains("frame-ancestors 'none'"));
     let foreign = get(&authorize_url(url, &client, "https://evil.example/cb"));
