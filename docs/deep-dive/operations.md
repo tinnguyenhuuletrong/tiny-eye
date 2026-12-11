@@ -33,7 +33,7 @@ Logs go to stderr; set the level with `RUST_LOG` (default `info`). At start the 
 
 ### Required files and directories
 
-- **DuckDB extensions** `icu`, `ducklake`, `httpfs` (and `postgres_scanner` for a PostgreSQL catalog) for the bundled DuckDB version (v2.0.1), in `duckdb.extension_dir`, laid out as `<dir>/v2.0.1/<platform>/*.duckdb_extension`. A release tarball ships them in `duckdb_ext/` next to the binary, which the default `{exe_dir}/duckdb_ext` finds; the image ships them in `/opt/tiny-eye/duckdb_ext`; `make tools` fills `.tools/duckdb_ext`. When the directory is empty or does not exist, DuckDB downloads them on first start, which needs network access.
+- **DuckDB extensions** `icu`, `ducklake`, `httpfs` (and `postgres_scanner` for a PostgreSQL catalog) for the bundled DuckDB version (v2.0.1), in `duckdb.extension_dir`, laid out as `<dir>/v2.0.1/<platform>/*.duckdb_extension`. A release tarball ships them in `duckdb_ext/` next to the binary, which the default `{exe_dir}/duckdb_ext` finds; the image ships them in `/opt/tiny-eye/duckdb_ext`; `make tools` fills `.tools/duckdb_ext`. When the setting is empty, or it is the default and no `duckdb_ext/` sits next to the binary, DuckDB downloads them on first start, which needs network access. A directory you set that does not exist fails the start.
 - **Writable paths:** `storage.url` (local mode), `catalog.url`, `ingest.wal_dir`, `fleet.dir`, `materialize.path`, and `dashboards.dir` if dashboards are saved from the UI.
 
 ### systemd
@@ -236,7 +236,8 @@ The catalog references data files by URL, so the catalog and the objects must ma
 | Symptom | Likely cause | Fix |
 | :--- | :--- | :--- |
 | Start fails with `LOAD ducklake from ... (run make tools)` | Extensions missing for this DuckDB version or platform | Install the release again (its `duckdb_ext/` belongs next to the binary), run `make tools`, or point `duckdb.extension_dir` at the right directory |
-| Start logs `duckdb.extension_dir ... does not exist`, then fails with `INSTALL icu` | No extensions next to the binary and no network | Use a release tarball (it ships them), or set `duckdb.extension_dir` to a copy of `.tools/duckdb_ext` |
+| Start logs `no extensions at ... (the default, next to the binary)`, then fails with `INSTALL icu` | No extensions next to the binary and no network | Use a release tarball (it ships them), or set `duckdb.extension_dir` to a copy of `.tools/duckdb_ext` |
+| Start fails with `duckdb.extension_dir "..." does not exist` | The configured path is wrong, or relative to another working directory | Fix the path (an absolute path, or `{exe_dir}/...`), or set it to `""` to install from the network |
 | Start fails with `auth token env X is not set` | A `token_env` variable is missing | Export it (for example via `EnvironmentFile`) |
 | Start fails with `unknown key` or `invalid configuration` | Typo in the config file or a `TINY_EYE__` variable | Fix the key; check with `tiny-eye config` |
 | Start fails with `<file> does not validate` | A dashboard YAML is invalid | Fix the listed problems; validate with the dashboard schema in your editor |

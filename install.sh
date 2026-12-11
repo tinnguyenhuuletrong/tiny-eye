@@ -21,7 +21,7 @@
 set -eu
 
 REPO="tinnguyenhuuletrong/tiny-eye"
-PROTO="=https" # curl: HTTPS only, redirects too (a TINY_EYE_DOWNLOAD_URL of http://... allows HTTP)
+PROTO="=https" # curl and wget: HTTPS only, redirects too (a TINY_EYE_DOWNLOAD_URL of http://... allows HTTP)
 USAGE="usage: install.sh [--version <tag>] [--dir <dir>]   (default: the latest release into ~/.tiny-eye)"
 
 say() { printf '%s\n' "$*" >&2; }
@@ -32,7 +32,12 @@ fetch() {
   if command -v curl >/dev/null 2>&1; then
     curl --proto "$PROTO" --proto-redir "$PROTO" -fsSL -o "$2" "$1"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$2" "$1"
+    # --https-only keeps redirects on HTTPS too (a wget without it fails rather than downgrade).
+    if [ "$PROTO" = "=https" ]; then
+      wget -q --https-only -O "$2" "$1"
+    else
+      wget -q -O "$2" "$1"
+    fi
   else
     die "needs curl or wget"
   fi
@@ -123,6 +128,10 @@ main() {
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp/x"
   src="$tmp/x/$name"
   [ -f "$src/tiny-eye" ] && [ -d "$src/duckdb_ext" ] || die "unexpected archive layout (no $name/tiny-eye)"
+  # Run the new binary before touching <dir>: one that cannot start here never replaces a working install.
+  chmod 755 "$src/tiny-eye"
+  installed=$("$src/tiny-eye" --version) ||
+    die "the binary does not start on this system (Linux needs glibc 2.35 or newer); nothing was changed; use the container image instead"
 
   # Files are written into <dir> itself: never into a directory that holds something else.
   if [ -d "$dir" ] && [ ! -f "$dir/tiny-eye" ] && [ -n "$(ls -A "$dir")" ]; then
@@ -144,8 +153,6 @@ main() {
     cp -R "$src/dashboards" "$dir/dashboards"
   fi
 
-  installed=$("$dir/tiny-eye" --version) ||
-    die "installed into $dir, but the binary does not start on this system (Linux needs glibc 2.35 or newer); use the container image instead"
   say ""
   say "installed $installed into $dir"
   say ""

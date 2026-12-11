@@ -30,12 +30,13 @@ impl Default for DuckSettings {
 /// An in-memory DuckDB database with icu (DuckLake needs TIMESTAMPTZ math) + ducklake + httpfs.
 pub fn open(s: &DuckSettings) -> Result<Connection> {
     let mut cfg = Config::default().threads(s.threads as i64)?.max_memory(&s.memory_limit)?;
-    // The default points next to the binary (a release tarball ships the extensions there); a
-    // build without them falls back to DuckDB's own install.
-    let mut dir = s.extension_dir.as_str();
+    // Empty = DuckDB's own install (the config loader also empties a missing default). A directory
+    // that was set must exist: extensions are shipped, never installed at run time (D12).
+    let dir = s.extension_dir.as_str();
     if !dir.is_empty() && !std::path::Path::new(dir).is_dir() {
-        tracing::warn!("duckdb.extension_dir {dir:?} does not exist: DuckDB installs its extensions from the network instead");
-        dir = "";
+        anyhow::bail!(
+            "duckdb.extension_dir {dir:?} does not exist: point it at the directory holding <duckdb version>/<platform>/, or set it to \"\" to install extensions from the network"
+        );
     }
     if !dir.is_empty() {
         cfg = cfg

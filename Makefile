@@ -154,7 +154,7 @@ dist-test: ## Start the make dist tarball unpacked in a scratch dir (no .tools, 
 	HOME="$$tmp" TINY_EYE__SERVER__LISTEN=$(subst http://,,$(DIST_URL)) "$$tmp/$(DIST_NAME)/tiny-eye" > node.log 2>&1 & pid=$$!; \
 	for i in $$(seq 1 120); do curl -sf $(DIST_URL)/healthz >/dev/null && break; kill -0 $$pid || { cat node.log; exit 1; }; sleep 0.5; done; \
 	curl -sf $(DIST_URL)/healthz >/dev/null || { cat node.log; exit 1; }; \
-	if grep -q "extension_dir.*does not exist" node.log || [ -e "$$tmp/.duckdb/extensions" ]; then cat node.log; echo "FAIL: extensions not loaded from next to the binary"; exit 1; fi; \
+	if grep -q "no extensions at\|extension_dir.*does not exist" node.log || [ -e "$$tmp/.duckdb/extensions" ]; then cat node.log; echo "FAIL: extensions not loaded from next to the binary"; exit 1; fi; \
 	curl -sf $(DIST_URL)/ -o ui.html; grep -q '<div id="app">' ui.html || { echo "FAIL: web UI not embedded"; exit 1; }; \
 	now=$$(date +%s); curl -sf $(DIST_URL)/loki/api/v1/push -H 'Content-Type: application/json' \
 	  -d '{"streams":[{"stream":{"service_name":"dist-test"},"values":[["'$$now'000000000","hello from the tarball"]]}]}'; \
