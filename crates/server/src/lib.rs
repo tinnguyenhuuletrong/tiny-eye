@@ -29,16 +29,89 @@ pub struct AppState {
     pub node: Arc<Node>,
     /// Loaded from the dashboards directory at start; replaced in place by `save_dashboard`.
     pub dashboards: Arc<std::sync::RwLock<Vec<Dashboard>>>,
-    /// token → scopes; empty = auth disabled.
+    /// token → scopes (`auth.tokens`).
     pub tokens: Arc<HashMap<String, Vec<Scope>>>,
+    /// OAuth 2.1 sign-in for remote MCP clients (`auth.oauth.accounts`); `None` = off.
+    pub oauth: Option<Arc<mcp_oauth::OAuth<mcp_oauth::Accounts>>>,
 }
+
+/// Who is calling, from the `Authorization` header.
+#[derive(Debug, PartialEq)]
+pub enum Caller {
+    /// No tokens and no OAuth accounts are configured: everything is allowed.
+    AuthOff,
+    /// No token, or one this node does not know.
+    Unknown,
+    /// A static token or an OAuth access token, with its scopes.
+    Known(Vec<Scope>),
+}
+
+/// The scopes OAuth can grant for MCP (`ingest` is not an MCP use).
+const OAUTH_SCOPES: [(&str, Scope); 2] = [("query", Scope::Query), ("admin", Scope::Admin)];
 
 impl AppState {
     pub fn new(node: Arc<Node>, dashboards: Vec<Dashboard>) -> anyhow::Result<AppState> {
         let tokens = load_tokens(&node.cfg)?;
+        let oauth = oauth(&node.cfg)?;
         node.set_materialized(engine::dashboards::materialized(&dashboards));
-        Ok(AppState { node, dashboards: Arc::new(std::sync::RwLock::new(dashboards)), tokens: Arc::new(tokens) })
+        Ok(AppState { node, dashboards: Arc::new(std::sync::RwLock::new(dashboards)), tokens: Arc::new(tokens), oauth })
     }
+
+    pub fn caller(&self, authorization: Option<&str>) -> Caller {
+        if self.tokens.is_empty() && self.oauth.is_none() {
+            return Caller::AuthOff;
+        }
+        let Some(token) = authorization.and_then(|h| h.strip_prefix("Bearer ")) else { return Caller::Unknown };
+        if let Some(s) = self.tokens.get(token) {
+            return Caller::Known(s.clone());
+        }
+        match self.oauth.as_ref().and_then(|o| o.verify(token)) {
+            Some(p) => Caller::Known(OAUTH_SCOPES.iter().filter(|(n, _)| p.scopes.iter().any(|s| s == n)).map(|(_, s)| *s).collect()),
+            None => Caller::Unknown,
+        }
+    }
+
+    /// The scopes an `Authorization` header grants: `None` when auth is off (everything is
+    /// allowed), `Some(empty)` for a missing or unknown token.
+    pub fn scopes(&self, authorization: Option<&str>) -> Option<Vec<Scope>> {
+        match self.caller(authorization) {
+            Caller::AuthOff => None,
+            Caller::Unknown => Some(vec![]),
+            Caller::Known(s) => Some(s),
+        }
+    }
+}
+
+fn oauth(cfg: &Config) -> anyhow::Result<Option<Arc<mcp_oauth::OAuth<mcp_oauth::Accounts>>>> {
+    let o = &cfg.auth.oauth;
+    if o.accounts.is_empty() {
+        return Ok(None);
+    }
+    let name = |s: &engine::config::Scope| match s {
+        engine::config::Scope::Ingest => "ingest",
+        engine::config::Scope::Query => "query",
+        engine::config::Scope::Admin => "admin",
+    };
+    let accounts = mcp_oauth::Accounts::new(
+        o.accounts
+            .iter()
+            .map(|a| mcp_oauth::Account {
+                name: a.name.clone(),
+                password_hash: a.password_hash.clone(),
+                scopes: a.scopes.iter().map(|s| name(s).to_string()).collect(),
+            })
+            .collect(),
+    )?;
+    let settings = mcp_oauth::Settings {
+        issuer: cfg.server.public_url.clone(),
+        resource_path: "/mcp".into(),
+        scopes: OAUTH_SCOPES.iter().map(|(n, _)| n.to_string()).collect(),
+        access_ttl: o.access_token_ttl.0,
+        refresh_ttl: o.refresh_token_ttl.0,
+        store: (!o.store.is_empty()).then(|| o.store.clone().into()),
+        service_name: format!("tiny-eye ({})", cfg.node.id),
+    };
+    Ok(Some(mcp_oauth::OAuth::new(settings, accounts)?))
 }
 
 fn load_tokens(cfg: &Config) -> anyhow::Result<HashMap<String, Vec<Scope>>> {
@@ -71,21 +144,10 @@ fn required_scope(method: &str, path: &str) -> Scope {
             op.method == method && pat.len() == segs.len() && pat.iter().zip(&segs).all(|(p, s)| p.starts_with('{') || p == s)
         })
         .map(|op| op.scope)
+        .or_else(|| mcp_oauth::is_endpoint(path).then_some(Scope::Public))
         // The web UI's static files are public (they hold no data); any other unknown route,
         // including every unknown /api path, fails closed.
         .unwrap_or(if method == "GET" && web::is_ui_path(path) { Scope::Public } else { Scope::Admin })
-}
-
-impl AppState {
-    /// The scopes an `Authorization` header grants: `None` when auth is off (everything is
-    /// allowed), `Some(empty)` for a missing or unknown token.
-    pub fn scopes(&self, authorization: Option<&str>) -> Option<Vec<Scope>> {
-        if self.tokens.is_empty() {
-            return None;
-        }
-        let token = authorization.and_then(|h| h.strip_prefix("Bearer "));
-        Some(token.and_then(|t| self.tokens.get(t)).cloned().unwrap_or_default())
-    }
 }
 
 /// Whether a browser `Origin` may call the node: loopback pages (local tools such as the MCP
@@ -132,17 +194,24 @@ impl mcp::Backend for Local {
 /// Bearer-token auth (SPEC §11): each operation's `x-scope` must be granted; `admin` grants all.
 pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok());
-    let Some(scopes) = st.scopes(header) else { return next.run(req).await };
+    let caller = st.caller(header);
     let need = required_scope(req.method().as_str(), req.uri().path());
-    if need == Scope::Public {
+    if caller == Caller::AuthOff || need == Scope::Public {
         return next.run(req).await;
     }
-    let known = header.and_then(|h| h.strip_prefix("Bearer ")).is_some_and(|t| st.tokens.contains_key(t));
-    match known.then_some(&scopes) {
-        None => (StatusCode::UNAUTHORIZED, "missing or unknown bearer token\n").into_response(),
-        Some(s) if s.contains(&need) || s.contains(&Scope::Admin) => next.run(req).await,
+    match &caller {
+        Caller::AuthOff => next.run(req).await,
+        // With OAuth on, the challenge says where a client finds how to get a token (MCP spec).
+        Caller::Unknown => {
+            let mut r = (StatusCode::UNAUTHORIZED, "missing or unknown bearer token\n").into_response();
+            if let Some(v) = st.oauth.as_ref().and_then(|o| axum::http::HeaderValue::from_str(&o.challenge()).ok()) {
+                r.headers_mut().insert(axum::http::header::WWW_AUTHENTICATE, v);
+            }
+            r
+        }
+        Caller::Known(s) if s.contains(&need) || s.contains(&Scope::Admin) => next.run(req).await,
         // A known token without the scope: asking again with the same token will not help.
-        Some(_) => (StatusCode::FORBIDDEN, format!("this token lacks the {need:?} scope\n").to_lowercase()).into_response(),
+        Caller::Known(_) => (StatusCode::FORBIDDEN, format!("this token lacks the {need:?} scope\n").to_lowercase()).into_response(),
     }
 }
 
@@ -151,7 +220,11 @@ pub const BODY_LIMIT: usize = 64 << 20;
 
 /// The full HTTP app: generated routes + auth + body limit.
 pub fn app(state: AppState) -> axum::Router {
-    api::router(state.clone())
+    let routes = match &state.oauth {
+        Some(o) => api::router(state.clone()).merge(o.router()),
+        None => api::router(state.clone()),
+    };
+    routes
         .fallback(web::serve)
         .layer(axum::middleware::from_fn_with_state(state, auth))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))

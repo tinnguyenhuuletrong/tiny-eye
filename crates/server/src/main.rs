@@ -19,6 +19,9 @@ Usage:
                                         stdio MCP server for AI agents, forwarding to a running
                                         node (default url http://127.0.0.1:7070; the bearer
                                         token is read from the environment variable VAR)
+  tiny-eye hash-password                print an Argon2id hash for auth.oauth.accounts[].password_hash
+                                        (asks twice on a terminal; otherwise reads one line
+                                        from stdin)
   tiny-eye config [--config <file.yaml>]
                                         print the effective configuration (secrets redacted)
   tiny-eye schemas [--root <dir>]       write the editor and agent grammars under the repo root
@@ -37,6 +40,7 @@ enum Cmd {
     Version,
     Run { config: Option<PathBuf> },
     Mcp { url: String, token_env: Option<String> },
+    HashPassword,
     Config { config: Option<PathBuf> },
     Schemas { root: String },
 }
@@ -51,6 +55,7 @@ fn parse(args: &[String]) -> Result<Cmd> {
     let flags: &[&str] = match cmd {
         "" => &["--config", "--role"],
         "mcp" => &["--url", "--token-env"],
+        "hash-password" => &[],
         "config" => &["--config"],
         "schemas" => &["--root"],
         "help" => return Ok(Cmd::Help),
@@ -77,6 +82,7 @@ fn parse(args: &[String]) -> Result<Cmd> {
             token_env: values.remove("--token-env"),
         },
         "config" => Cmd::Config { config },
+        "hash-password" => Cmd::HashPassword,
         "schemas" => Cmd::Schemas { root: values.remove("--root").unwrap_or_else(|| ".".into()) },
         _ => {
             if let Some(role) = values.remove("--role")
@@ -91,9 +97,30 @@ fn parse(args: &[String]) -> Result<Cmd> {
     })
 }
 
+/// The password for `hash-password`: asked twice without echo on a terminal, else one stdin line.
+fn read_password() -> Result<String> {
+    use std::io::IsTerminal;
+    let pw = if std::io::stdin().is_terminal() {
+        let a = rpassword::prompt_password("password: ")?;
+        let b = rpassword::prompt_password("again: ")?;
+        if a != b {
+            bail!("the two passwords differ");
+        }
+        a
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_string()
+    };
+    if pw.chars().count() < 12 {
+        bail!("use at least 12 characters (a passphrase of a few words is easy to type and hard to guess)");
+    }
+    Ok(pw)
+}
+
 /// What to do next, printed once the node is listening. `exe` is this binary, so the MCP line
 /// can be pasted from any directory.
-fn banner(listen: &str, grpc: Option<&str>, exe: &str) -> String {
+fn banner(listen: &str, grpc: Option<&str>, public_url: Option<&str>, exe: &str) -> String {
     let local = |a: &str| format!("http://{}", a.replace("0.0.0.0", "127.0.0.1").replace("[::]", "127.0.0.1"));
     let url = local(listen);
     let grpc = grpc.map_or_else(String::new, |g| {
@@ -106,8 +133,10 @@ fn banner(listen: &str, grpc: Option<&str>, exe: &str) -> String {
          {grpc}\
          Remote-write  {url}/api/v1/write\n  \
          Query (TQS)   curl {url}/api/v1/query -d @api/examples/error-logs.json   (from the repository root)\n  \
-         AI agents     claude mcp add tiny-eye -- \"{exe}\" mcp --url {url}\n",
-        env!("CARGO_PKG_VERSION")
+         AI agents     claude mcp add --transport http tiny-eye {mcp}/mcp\n  \
+         \x20             claude mcp add tiny-eye -- \"{exe}\" mcp --url {url}   (stdio)\n",
+        env!("CARGO_PKG_VERSION"),
+        mcp = public_url.unwrap_or(&url),
     )
 }
 
@@ -130,6 +159,10 @@ async fn main() -> Result<()> {
         Cmd::Mcp { url, token_env } => {
             let token = token_env.map(|v| std::env::var(&v).with_context(|| format!("{v} is not set"))).transpose()?;
             return server::mcp::serve_stdio(&url, token).await;
+        }
+        Cmd::HashPassword => {
+            println!("{}", mcp_oauth::hash_password(&read_password()?)?);
+            return Ok(());
         }
         Cmd::Schemas { root } => {
             for f in server::schemas::write(std::path::Path::new(&root))? {
@@ -176,7 +209,11 @@ async fn main() -> Result<()> {
     let state = server::AppState::new(node.clone(), dashboards)?;
     tracing::info!(%listen, "serving");
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tiny-eye".into());
-    eprintln!("{}", banner(&listen, grpc_listen.as_deref(), &exe));
+    let public_url = Some(state.node.cfg.server.public_url.clone()).filter(|u| !u.is_empty());
+    eprintln!("{}", banner(&listen, grpc_listen.as_deref(), public_url.as_deref(), &exe));
+    if state.oauth.is_some() {
+        eprintln!("  OAuth         sign-in for remote MCP clients at {}/mcp\n", public_url.as_deref().unwrap_or_default());
+    }
     // SIGINT (Ctrl-C) or SIGTERM (containers, systemd): stop serving on both listeners, then flush.
     let (down_tx, down_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
@@ -239,6 +276,7 @@ mod tests {
         assert_eq!(p("mcp --url http://h:1 --token-env T"), Cmd::Mcp { url: "http://h:1".into(), token_env: Some("T".into()) });
         assert_eq!(p("config --config a.yaml"), Cmd::Config { config: Some("a.yaml".into()) });
         assert_eq!(p("schemas"), Cmd::Schemas { root: ".".into() });
+        assert_eq!(p("hash-password"), Cmd::HashPassword);
     }
 
     #[test]
@@ -253,7 +291,7 @@ mod tests {
 
     #[test]
     fn usage_lists_every_flag_the_parser_accepts() {
-        for f in ["--config", "--url", "--token-env", "--root", "mcp", "config", "schemas", "--help", "--version"] {
+        for f in ["--config", "--url", "--token-env", "--root", "mcp", "config", "schemas", "hash-password", "--help", "--version"] {
             assert!(USAGE.contains(f), "{f} missing from USAGE");
         }
     }

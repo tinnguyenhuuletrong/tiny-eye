@@ -1,105 +1,197 @@
 ---
 title: AI agents over MCP
-description: Connect Claude Code, Claude Desktop, Cursor or any MCP client so an agent can discover, validate and run TQS queries.
+description: Connect Claude Code, Cursor, or Claude and ChatGPT connectors (with OAuth sign-in) so an agent can explore, query and chart your telemetry.
 sidebar_position: 4
 ---
 
-`tiny-eye mcp` is a stdio [MCP](https://modelcontextprotocol.io) server. An AI agent uses it to
-list your metrics and services, write TQS queries, validate them and run them against a running
-tiny-eye node.
+tiny-eye is an [MCP](https://modelcontextprotocol.io) server. An AI agent uses it to list your
+metrics and services, write TQS queries, check them, run them, read traces and logs, and save a
+query as a dashboard panel. There are two ways to connect:
 
-## What the bridge is
-
-The bridge is a thin JSON-RPC process that the MCP client starts. It does not open the data
-files; it forwards each tool call to the node's HTTP API:
+| | Transport | For |
+| :--- | :--- | :--- |
+| `POST /mcp` on the node | streamable HTTP | Claude Code, Cursor and the MCP Inspector on your machine; Claude and ChatGPT connectors (web, desktop, mobile) through [OAuth sign-in](#claude-and-chatgpt-connectors) |
+| `tiny-eye mcp --url …` | stdio | clients that only start a local command |
 
 ```mermaid
 flowchart LR
-  A[MCP client] -->|stdio JSON-RPC| B[tiny-eye mcp]
-  B -->|HTTP| C[tiny-eye node :7070]
+  A[Claude or ChatGPT connector] -->|HTTPS + OAuth| P[TLS proxy]
+  P --> N[tiny-eye node :7070 /mcp]
+  C[Claude Code, Cursor] -->|HTTP| N
+  D[MCP client] -->|stdio| B[tiny-eye mcp] -->|HTTP| N
 ```
 
-- The tool list is generated from `api/openapi.yaml`: every operation marked `x-mcp-tool`
-  becomes a tool, and its input schema is the operation's request schema.
-- An agent gets exactly the API's behavior: the same validation, the same problem codes, the same
-  auth scope.
-- All tools are read-only. There is no tool that ingests data or saves a dashboard.
+Both serve the same tools, generated from `api/openapi.yaml`. Each tool runs an API operation,
+so an agent gets exactly the API's validation, problem codes and auth scope.
 
 ## Tools
 
-| Tool | HTTP | Use |
-| --- | --- | --- |
-| `discover_telemetry_catalog` | `GET /api/v1/catalog` | Metric names with label keys and sample values, services, span names, log line counts (last 24 h, bounded). |
-| `validate_tqs` | `POST /api/v1/validate` | Check a TQS document without running it. Returns every problem with a code and JSON path. |
-| `run_tqs` | `POST /api/v1/query` | Run a TQS document of any kind. |
+| Tool | Scope | Use |
+| :--- | :--- | :--- |
+| `discover_telemetry_catalog` | query | Metric names with label keys and sample values, services, span names, log volume (last 24 h, bounded). |
+| `search_logs` | query | Log lines, newest first, by text, service, minimum severity and trace id. |
+| `get_trace_waterfall` | query | Every span of one trace, ordered and indented, with self time. |
+| `validate_tqs` | query | Check a TQS document; every problem with a code and JSON path. |
+| `run_tqs` | query | Run a TQS document of any kind. |
+| `list_dashboards`, `get_dashboard` | query | The dashboards and their panels: working TQS documents for this node's data. |
+| `save_panel` | admin | Save a query as a panel (replaces the panel with the same id, or appends; creates the dashboard). Rewrites the dashboard's YAML file: commit it. |
 
-The generated reference with input fields is [MCP tools](../reference/mcp-tools.md). The exact
-`tools/list` result is in `schema/generated/mcp-tools.json`.
+A token sees only the tools its scopes allow: a `query` token has no `save_panel`. The generated
+reference with every input field is [MCP tools](../reference/mcp-tools.md); the exact
+`tools/list` result is `schema/generated/mcp-tools.json`.
 
-## Connect a client
+The server also teaches the language. Its `initialize` answer carries a primer (how to work, the
+document shapes, OTLP severity numbers), and it offers resources an agent can read:
 
-Build the binary once (`make build`) and start a node (`make run`, or `make demo` for the demo
-shop). The bridge's default `--url` is `http://127.0.0.1:7070`.
+| Resource | Content |
+| :--- | :--- |
+| `tiny-eye://docs/query-cookbook` | 20 recipes, each next to its PromQL |
+| `tiny-eye://docs/tqs-reference` | the whole language |
+| `tiny-eye://dashboards/<id>` | each dashboard, as examples that work on this data |
+
+## Connect a client on your machine
+
+Start a node (`make run`, or `make demo` for the demo shop). Its startup banner prints the
+commands below with your paths.
 
 ### Claude Code
 
-Run this from the repository root:
-
 ```bash
-claude mcp add tiny-eye -- "$PWD/target/release/tiny-eye" mcp --url http://127.0.0.1:7070
+claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp
 ```
 
-Check it with `claude mcp list`, then ask a question in a Claude Code session.
+Check it with `claude mcp list`, then ask a question in a Claude Code session. With static tokens
+on the node, add `--header "Authorization: Bearer $TINY_EYE_QUERY_TOKEN"`.
 
-### Claude Desktop, Cursor and other MCP clients
+### Cursor, Claude Desktop and other clients
 
-Add an entry under `mcpServers` in the client's config file (`claude_desktop_config.json` for
-Claude Desktop, `.cursor/mcp.json` for Cursor). Use an absolute path to the binary:
+Clients that speak streamable HTTP take the URL:
+
+```json
+{ "mcpServers": { "tiny-eye": { "url": "http://127.0.0.1:7070/mcp" } } }
+```
+
+Clients that only start a command use the stdio bridge, with an absolute path to the binary:
 
 ```json
 {
   "mcpServers": {
     "tiny-eye": {
-      "command": "/absolute/path/to/tiny-eye/target/release/tiny-eye",
+      "command": "/absolute/path/to/tiny-eye",
       "args": ["mcp", "--url", "http://127.0.0.1:7070"]
     }
   }
 }
 ```
 
-Restart the client after editing the file.
-
-## Tokens
-
-When the node has auth enabled (`auth.tokens` in its config), the bridge must send a bearer token
-with the `query` scope. Pass the *name* of an environment variable with `--token-env`; the bridge
-reads the token from it at start and refuses to start if it is not set:
-
-```bash
-claude mcp add tiny-eye -e TINY_EYE_QUERY_TOKEN=your-token -- \
-  "$PWD/target/release/tiny-eye" mcp --url http://127.0.0.1:7070 --token-env TINY_EYE_QUERY_TOKEN
-```
+With static tokens, give the bridge the *name* of the variable holding one with `--token-env`
+(the token then never appears on a command line):
 
 ```json
-{
-  "mcpServers": {
-    "tiny-eye": {
-      "command": "/absolute/path/to/tiny-eye/target/release/tiny-eye",
-      "args": ["mcp", "--url", "http://127.0.0.1:7070", "--token-env", "TINY_EYE_QUERY_TOKEN"],
-      "env": { "TINY_EYE_QUERY_TOKEN": "your-token" }
-    }
-  }
+"args": ["mcp", "--url", "http://127.0.0.1:7070", "--token-env", "TINY_EYE_QUERY_TOKEN"],
+"env": { "TINY_EYE_QUERY_TOKEN": "your-token" }
+```
+
+`/mcp` accepts browser requests only from a loopback origin or from `server.public_url`, so a web
+page you visit cannot drive your local node.
+
+## Claude and ChatGPT connectors
+
+Claude (web, desktop and mobile) and ChatGPT add remote MCP servers as *connectors*. They reach
+your node over the internet, so it needs HTTPS and a sign-in. tiny-eye has both pieces built in
+except TLS: it is an OAuth 2.1 server for its own `/mcp`, with accounts in its configuration. No
+external identity provider is needed.
+
+**1. Put the node behind HTTPS.** Any TLS proxy works. With [Caddy](https://caddyserver.com):
+
+```text
+tiny-eye.example.com {
+    reverse_proxy 127.0.0.1:7070
 }
 ```
 
-The token never appears on the command line, so it does not show up in process listings. On the
-node side, tokens are configured the same way:
+To try it from a laptop, a tunnel gives you an HTTPS URL: `cloudflared tunnel --url
+http://127.0.0.1:7070`.
+
+**2. Hash a password.** The configuration holds only an Argon2id hash with a random salt:
+
+```bash
+tiny-eye hash-password
+# password: ********
+# again: ********
+# $argon2id$v=19$m=19456,t=2,p=1$MRMK0p2tN8s1lRY87vZRPQ$o2He3NN7cdp/HGVvwyVfU4STMeUlPFBMBlBhFBJM534
+```
+
+Use at least 12 characters; a few words are easy to type and hard to guess.
+
+**3. Configure the node** with its public URL and the accounts that may sign in:
 
 ```yaml
+server:
+  public_url: https://tiny-eye.example.com
 auth:
+  oauth:
+    accounts:
+      - name: me
+        password_hash: "$argon2id$v=19$m=19456,t=2,p=1$MRMK0p2t…"
+        scopes: [query, admin]     # admin lets the agent save panels; leave it out for read-only
   tokens:
-    - { token_env: TINY_EYE_QUERY_TOKEN, scopes: [query] }
+    - { token_env: TINY_EYE_INGEST_TOKEN, scopes: [ingest] }   # for your collectors
 ```
+
+Once accounts exist, auth is on: every API call needs a token, so give your collectors and
+dashboards static tokens as in [Security](../deep-dive/security.md). OAuth sign-ins get `query`
+and `admin` only, never `ingest`.
+
+**4. Add the connector** with the URL `https://tiny-eye.example.com/mcp`:
+
+- **Claude**: Settings → Connectors → Add custom connector.
+- **ChatGPT**: Settings → Apps & Connectors → Advanced → Developer mode, then Create (connector
+  URL, authentication OAuth).
+- **Claude Code**: `claude mcp add --transport http tiny-eye https://tiny-eye.example.com/mcp`,
+  then `/mcp` in a session to sign in.
+
+The client finds everything else itself. Its first call gets `401` with a pointer to the
+metadata. The client registers itself and opens tiny-eye's sign-in page. You sign in and allow
+access. The client then holds tokens that it refreshes on its own.
+
+```mermaid
+sequenceDiagram
+  participant C as Connector
+  participant N as tiny-eye
+  participant U as You (browser)
+  C->>N: POST /mcp
+  N-->>C: 401, WWW-Authenticate: resource_metadata=…
+  C->>N: GET /.well-known/oauth-protected-resource/mcp, /.well-known/oauth-authorization-server
+  C->>N: POST /oauth/register (its redirect URI)
+  C->>U: open /oauth/authorize (PKCE challenge)
+  U->>N: account + password, Allow
+  N-->>U: redirect to the connector with a code
+  C->>N: POST /oauth/token (code + PKCE verifier)
+  N-->>C: access token (1 h) + refresh token (30 d)
+  C->>N: POST /mcp, Authorization: Bearer …
+```
+
+What the sign-in guarantees:
+
+- **The password stays on the page.** The connector never sees it. It only gets tokens, scoped
+  to the account's scopes.
+- **Only registered addresses get codes.** A code goes only to a redirect URI the client
+  registered: `https`, `http` on localhost, or an app scheme. A sign-in link with any other
+  address shows an error page instead of redirecting.
+- **A stolen code is useless.** Without the PKCE verifier it cannot be exchanged, and it works
+  once within a minute.
+- **Each refresh token works once.** Every use returns a new one. If an old one comes back, it
+  has leaked: the whole sign-in is revoked and the client must sign in again.
+- **Guessing is slow.** An unknown account name fails exactly like a wrong password and takes
+  the same time. Five failures in a row lock that account for 15 minutes; this lock can also
+  keep the owner out for those 15 minutes.
+- **Tokens are kept as hashes.** Registered clients and refresh tokens persist as SHA-256
+  hashes in `auth.oauth.store` (mode 0600), so connectors stay signed in across restarts.
+  Access tokens live in memory, so after a restart clients refresh.
+
+To sign everyone out, stop the node, delete the store file and start it again. To remove a
+person, delete their account and restart: their refresh tokens then stop working.
 
 ## Example prompts
 
@@ -114,12 +206,14 @@ On your own data, start broad: "What services and metrics do you see?", then nar
 
 ## How an agent works with the tools
 
-The server tells the client at `initialize`: start with `discover_telemetry_catalog`, then
-`validate_tqs` and `run_tqs`. A typical loop:
+The primer tells the agent to start with `discover_telemetry_catalog`, to use `search_logs` and
+`get_trace_waterfall` for common questions, and to write a TQS document for anything else. A
+typical loop:
 
 1. Discover the metric names, label keys and services that exist.
-2. Write a TQS document and validate it.
-3. Fix every reported problem in one pass, then run it.
+2. Read a dashboard or the cookbook for a similar query; write a TQS document.
+3. Run it (or validate it first); on a 400, fix every reported problem in one pass.
+4. If the answer is worth keeping, `save_panel` it (admin) and commit the dashboard file.
 
 Because the schema is closed, an invented field or a wrong value is reported instead of being
 ignored. For example, this document has three mistakes:
@@ -151,7 +245,7 @@ code is listed in the [TQS reference](../deep-dive/tqs-reference.md).
 ## Prompt injection
 
 Telemetry can contain any text, including text written by an attacker (a log line, a span name,
-an HTTP header value). The bridge never returns that text as tool prose. Every tool result is
+an HTTP header value). The server never returns that text as tool prose. Every tool result is
 wrapped in a delimited block:
 
 ```text
@@ -163,5 +257,5 @@ wrapped in a delimited block:
 Any `</data` inside the payload is escaped, so the payload cannot close the block early. A
 response with HTTP status 400 or higher is flagged as a tool error (`isError: true`). This makes
 it clear to the model what is data, but it is not a guarantee: treat agent actions based on
-telemetry with the same care as any untrusted input. The bridge's tools are read-only, which
-limits what an injected instruction could do through them.
+telemetry with the same care as any untrusted input. Every tool but `save_panel` is read-only;
+give agents a `query`-only account or token unless they should save panels.

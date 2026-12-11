@@ -127,13 +127,14 @@ curl -s localhost:7070/api/v1/query -d '{
 `POST /api/v1/validate` returns every problem with its JSON path. The
 [query cookbook](docs/examples/query-cookbook.md) has recipes for every kind of query.
 
-**Connect an AI agent.** The binary is also an MCP server:
+**Connect an AI agent.** The node is also an MCP server, at `/mcp`:
 
 ```bash
-claude mcp add tiny-eye -- ~/.tiny-eye/tiny-eye mcp --url http://127.0.0.1:7070   # from a clone: "$PWD/target/release/tiny-eye"
+claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp
 ```
 
-Then ask "which route has the worst p99 right now, and why?". Setup for other clients:
+Then ask "which route has the worst p99 right now, and why?". Behind HTTPS, Claude and ChatGPT
+connectors sign in with OAuth against accounts in your config. Setup for every client:
 [AI agents over MCP](docs/examples/ai-agents-mcp.md).
 
 **Let an assistant run your machine.** In [`examples/machine`](examples/machine), an assistant
@@ -161,7 +162,8 @@ The full docs are at **[tinnguyenhuuletrong.github.io/tiny-eye](https://tinnguye
 **Works today:** Prometheus remote-write 1.0, OTLP metrics, traces and logs over HTTP
 (protobuf and JSON) and gRPC, Loki JSON push; WAL durability with replay; flush, checkpoint, compaction and
 retention; TQS 3 with Prometheus staleness semantics; YAML dashboards with save from the UI and
-materialized panels; the web UI; MCP; bearer-token scopes; self-metrics; a fleet of nodes sharing
+materialized panels; the web UI; MCP over HTTP and stdio, with OAuth sign-in for Claude and
+ChatGPT connectors; bearer-token scopes; self-metrics; a fleet of nodes sharing
 one bucket and querying each other's data; prebuilt binaries and a container image on every
 release.
 
@@ -215,7 +217,8 @@ MCP tools and editor grammars are generated from them. See [CONTRIBUTING.md](CON
 | `config/` | `default.yaml` (every default, embedded in the binary) and `dev.yaml` |
 | `crates/tqs` | TQS model, validator, formula parser, SQL compiler, conformance suite |
 | `crates/engine` | WAL, hot tail, flush, checkpoint, compaction, retention, queries, dashboards |
-| `crates/server` | The binary: HTTP handlers, receivers, auth, MCP bridge, embedded UI, benchmark |
+| `crates/server` | The binary: HTTP handlers, receivers, auth, MCP server, embedded UI, benchmark |
+| `crates/mcp-oauth` | OAuth 2.1 for an MCP server on axum (discovery, registration, PKCE, rotating refresh tokens, Argon2id accounts); reusable |
 | `dashboards/` | Dashboards as YAML |
 | `deploy/` | Docker Compose for a local MinIO (the image itself is built by `Dockerfile`) |
 | `docs/` | Documentation, generated evidence reports, and `assets/media/` (sources of the GIFs) |

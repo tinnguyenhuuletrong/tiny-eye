@@ -50,6 +50,7 @@ site, needs Node.js, fails on broken links).
 
 1. **Keep it simple.** The smallest design that meets the need. No layer, trait, crate or config
    knob without a second user. Three crates: `tqs`, `engine`, `server`; one binary.
+   (`mcp-oauth` is a separate crate so other MCP servers can reuse it.)
 2. **One source of truth, generated everywhere else.** Never hand-write what a definition already says:
 
    | Definition | Generates |

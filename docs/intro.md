@@ -71,7 +71,8 @@ tail. Queries read the hot tail and the lake together, so new data is visible ri
 
 ## Principles
 
-**Keep it simple.** Three crates (`tqs`, `engine`, `server`), one binary, one process. No layer,
+**Keep it simple.** Three crates (`tqs`, `engine`, `server`) and one reusable library
+(`mcp-oauth`), one binary, one process. No layer,
 trait or config knob without a second user.
 
 **One source of truth.** `api/openapi.yaml`, `schema/tables.yaml` and `config/default.yaml` define

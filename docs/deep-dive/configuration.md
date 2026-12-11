@@ -59,6 +59,7 @@ Durations use the same grammar as TQS durations. Zero (`0s`) is accepted only fo
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `server.listen` | `host:port` | `127.0.0.1:7070` | Listener for the API, OTLP/HTTP, remote-write, Loki push, `/metrics` and the web UI. |
+| `server.public_url` | URL or `""` | `""` | The origin clients reach the node at when it differs from `http://<listen>`, e.g. behind a TLS proxy: `https://tiny-eye.example.com` (no path; `http` only on localhost). It is the OAuth issuer, and browser pages from it may call `/mcp`. |
 | `server.otlp_grpc_listen` | `host:port`, `:port` or `""` | `:4317` | Listener for OTLP over gRPC. `:port` takes the host of `server.listen`; an empty value turns gRPC off. When the default port is taken (by a local OTel Collector, say), the node starts without gRPC and logs a warning; a port you set must be free. Uses the same bearer tokens (scope `ingest`) as HTTP. |
 
 ### `storage`
@@ -139,9 +140,16 @@ Nodes that share `storage.url` find each other there and answer queries over all
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `auth.tokens` | list | `[]` | Bearer tokens and their scopes. Empty = auth disabled (local development). |
+| `auth.tokens` | list | `[]` | Bearer tokens and their scopes. With no tokens and no `auth.oauth.accounts`, auth is disabled (local development). |
 | `auth.tokens[].token_env` | string | none | Name of the env var holding the token; tokens never live in the file. The start fails if the variable is not set. |
 | `auth.tokens[].scopes` | list of `ingest`, `query`, `admin` | none | Scopes granted; `admin` grants all. |
+| `auth.oauth.accounts` | list | `[]` | People who may sign in from an MCP connector (Claude, ChatGPT). Non-empty turns OAuth on and needs `server.public_url`. |
+| `auth.oauth.accounts[].name` | string | none | Account name typed on the sign-in page. |
+| `auth.oauth.accounts[].password_hash` | Argon2 PHC string | none | From `tiny-eye hash-password`; never the password. |
+| `auth.oauth.accounts[].scopes` | list of `query`, `admin` | none | What a sign-in may grant (`ingest` is never granted). |
+| `auth.oauth.access_token_ttl` | duration | `1h` | Lifetime of an access token. |
+| `auth.oauth.refresh_token_ttl` | duration | `30d` | Lifetime of a refresh token; each use returns a new one. |
+| `auth.oauth.store` | path or `""` | `./data/oauth.json` | Registered clients and refresh tokens (hashed, mode 0600); `""` keeps them in memory, so connectors sign in again after a restart. |
 
 ```yaml
 auth:
@@ -150,7 +158,7 @@ auth:
     - { token_env: TINY_EYE_QUERY_TOKEN, scopes: [query] }
 ```
 
-See [Security](security.md) for which scope each operation needs.
+See [Security](security.md) for which scope each operation needs, and [AI agents over MCP](../examples/ai-agents-mcp.md#claude-and-chatgpt-connectors) to connect Claude or ChatGPT.
 
 ### `dashboards`
 

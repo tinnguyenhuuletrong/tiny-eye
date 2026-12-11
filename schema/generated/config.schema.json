@@ -270,6 +270,34 @@
             "$ref": "#/$defs/TokenSpec"
           },
           "default": []
+        },
+        "oauth": {
+          "type": "object",
+          "properties": {
+            "accounts": {
+              "description": "People who may sign in; empty = OAuth off. Needs `server.public_url`.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OAuthAccount"
+              },
+              "default": []
+            },
+            "access_token_ttl": {
+              "$ref": "#/$defs/Duration",
+              "default": "1h"
+            },
+            "refresh_token_ttl": {
+              "$ref": "#/$defs/Duration",
+              "default": "30d"
+            },
+            "store": {
+              "description": "File for registered clients and refresh tokens (hashed); empty = in memory only.",
+              "type": "string",
+              "default": "./data/oauth.json"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Sign-in for remote MCP clients (Claude and ChatGPT connectors): OAuth 2.1 on this node."
         }
       },
       "additionalProperties": false,
@@ -595,6 +623,10 @@
           "items": {
             "$ref": "#/$defs/TokenSpec"
           }
+        },
+        "oauth": {
+          "description": "Sign-in for remote MCP clients (Claude and ChatGPT connectors): OAuth 2.1 on this node.",
+          "$ref": "#/$defs/OAuth"
         }
       },
       "additionalProperties": false
@@ -622,6 +654,48 @@
         "query",
         "admin"
       ]
+    },
+    "OAuth": {
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "description": "People who may sign in; empty = OAuth off. Needs `server.public_url`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OAuthAccount"
+          }
+        },
+        "access_token_ttl": {
+          "$ref": "#/$defs/Duration"
+        },
+        "refresh_token_ttl": {
+          "$ref": "#/$defs/Duration"
+        },
+        "store": {
+          "description": "File for registered clients and refresh tokens (hashed); empty = in memory only.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OAuthAccount": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "password_hash": {
+          "description": "Argon2id PHC string from `tiny-eye hash-password` (salted; never the password itself).",
+          "type": "string"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Scope"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "Dashboards": {
       "type": "object",

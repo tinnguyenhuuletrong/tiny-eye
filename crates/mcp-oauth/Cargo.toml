@@ -1,0 +1,24 @@
+[package]
+name = "mcp-oauth"
+description = "OAuth 2.1 for an MCP server on axum: discovery, dynamic client registration, PKCE authorization with a pluggable login, tokens with refresh rotation, revocation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+argon2.workspace = true
+base64.workspace = true
+form_urlencoded.workspace = true
+getrandom.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

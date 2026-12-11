@@ -1,6 +1,6 @@
 ---
 title: Security
-description: Bearer tokens and scopes, injection safety, request and query limits, ingest redaction, MCP prompt-injection handling, and what is not built yet.
+description: Bearer tokens and scopes, OAuth sign-in for MCP connectors, injection safety, request and query limits, ingest redaction, MCP prompt-injection handling, and what is not built yet.
 sidebar_position: 11
 ---
 
@@ -8,21 +8,23 @@ This page describes the security controls tiny-eye implements today and the gaps
 
 ## Bearer tokens and scopes
 
-When `auth.tokens` is empty (the default), auth is **disabled** and every route is open. This is meant for local development only.
+When `auth.tokens` and `auth.oauth.accounts` are both empty (the default), auth is **disabled** and every route is open. This is meant for local development only.
 
-When at least one token is configured, every request is checked by the `auth` middleware in `crates/server/src/lib.rs`:
+When at least one token or account is configured, every request is checked by the `auth` middleware in `crates/server/src/lib.rs`:
 
 1. The required scope is looked up in the generated `OPERATIONS` table, which comes from `x-scope` on each operation in `api/openapi.yaml`.
 2. `public` operations pass without a token.
-3. Otherwise the request needs `Authorization: Bearer <token>`, and the token must grant the required scope or `admin`.
-4. A missing or unknown token gets `401` (`missing or unknown bearer token`). A known token that lacks the scope gets `403` (`this token lacks the <scope> scope`).
+3. Otherwise the request needs `Authorization: Bearer <token>`: a static token from `auth.tokens`, or an access token from an [OAuth sign-in](#oauth-sign-in-for-mcp-connectors). It must grant the required scope or `admin`.
+4. A missing or unknown token gets `401` (`missing or unknown bearer token`), with `WWW-Authenticate: Bearer resource_metadata="…"` when OAuth is on. A known token that lacks the scope gets `403` (`this token lacks the <scope> scope`).
+
+OTLP/gRPC checks the same tokens in its `authorization` metadata (scope `ingest`) and answers `UNAUTHENTICATED` or `PERMISSION_DENIED`.
 
 | Scope | Operations |
 | :--- | :--- |
-| `public` | `GET /healthz`, `GET /metrics`, `GET /openapi.yaml`, and the web UI's static files |
+| `public` | `GET /healthz`, `GET /metrics`, `GET /openapi.yaml`, the OAuth endpoints (`/.well-known/oauth-*`, `/oauth/*`), and the web UI's static files |
 | `ingest` | `POST /api/v1/write`, `POST /v1/metrics`, `POST /v1/traces`, `POST /v1/logs`, `POST /loki/api/v1/push` |
-| `query` | `POST /api/v1/query`, `POST /api/v1/validate`, `GET /api/v1/catalog`, `GET /api/v1/dashboards`, `GET /api/v1/dashboards/{id}` |
-| `admin` | `PUT /api/v1/dashboards/{id}`, and any request that matches no operation |
+| `query` | `POST /api/v1/query`, `POST /api/v1/validate`, `GET /api/v1/catalog`, `GET /api/v1/dashboards`, `GET /api/v1/dashboards/{id}`, `POST /mcp` (each tool then needs its own scope) |
+| `admin` | `PUT /api/v1/dashboards/{id}`, `PUT /api/v1/dashboards/{id}/panels/{panel_id}`, and any request that matches no operation |
 
 Rules:
 
@@ -54,6 +56,28 @@ tiny-eye --config prod.yaml
 If a named variable is not set, the node refuses to start (`auth token env ... is not set`). Tokens are loaded once at start; rotating a token means a restart. The MCP bridge reads its token the same way: `tiny-eye mcp --url ... --token-env TINY_EYE_QUERY_TOKEN`.
 
 Give each client the narrowest scope: agents and dashboards `query`, collectors `ingest`, and only people who edit dashboards `admin`.
+
+## OAuth sign-in for MCP connectors
+
+Claude and ChatGPT connectors cannot be given a static token; they sign in with OAuth 2.1, as the MCP authorization specification asks. tiny-eye is its own authorization server for `/mcp` (crate `crates/mcp-oauth`), with accounts in its configuration:
+
+```yaml
+server:
+  public_url: https://tiny-eye.example.com   # the issuer; https, or http on localhost
+auth:
+  oauth:
+    accounts:
+      - { name: me, password_hash: "$argon2id$v=19$…", scopes: [query] }
+```
+
+- **Passwords** are stored as Argon2id PHC strings (salted, OWASP default cost) made by `tiny-eye hash-password`; the node refuses to start on a hash that is not Argon2. `tiny-eye config` prints them as `<redacted>`.
+- **Sign-in** happens on tiny-eye's own page, which cannot be framed (`frame-ancestors 'none'`, `X-Frame-Options: DENY`), runs no script, and escapes the client's self-chosen name. An unknown account name costs the same Argon2 check as a wrong password. Five failures in a row lock the account name for 15 minutes, and a login page closes after five wrong answers.
+- **Clients** register themselves (RFC 7591) as public clients. They may only register `https` redirect URIs, `http` on a loopback host, or a native-app scheme; `javascript:`, `data:` and `file:` are refused. An authorization request must name a registered redirect URI exactly, or it gets an error page and is never redirected.
+- **Codes** need PKCE S256, are bound to the client and redirect URI, work once and expire after 60 s. The `resource` parameter (RFC 8707) must name this node's `/mcp` or its origin.
+- **Tokens** are random 256-bit values, kept only as SHA-256 hashes. Access tokens live `auth.oauth.access_token_ttl` (1 h) in memory. Refresh tokens live `auth.oauth.refresh_token_ttl` (30 d) in `auth.oauth.store` (mode 0600) and rotate on every use; presenting a used one revokes the whole grant (RFC 9700 reuse detection). A refresh re-reads the account, so removing it or narrowing its scopes takes effect at the next refresh (within an hour). `POST /oauth/revoke` (RFC 7009) ends a grant.
+- **Scopes**: a sign-in grants the intersection of what the client asked for and the account's scopes, out of `query` and `admin`. OAuth tokens never carry `ingest`.
+
+To build a different login (an upstream OpenID Connect provider with an allowlist, for example), implement `mcp_oauth::IdentityProvider` and return `Begin::Redirect`; the rest of the server stays the same.
 
 ## Injection safety
 
@@ -99,7 +123,9 @@ So `http.authorization`, `db_password` and `Cookie` are redacted. It applies to 
 
 ## MCP and prompt injection
 
-`tiny-eye mcp` is a stdio bridge: each tool call is forwarded to the operation's HTTP endpoint with the bridge's token, so an agent gets exactly the API's validation and the token's scope. The three generated tools (`discover_telemetry_catalog`, `run_tqs`, `validate_tqs`) need only `query`; give the bridge a `query` token.
+`POST /mcp` and the stdio bridge `tiny-eye mcp` run each tool call as the operation's HTTP request with the caller's token, so an agent gets exactly the API's validation and the token's scope. `tools/list` shows only the tools the token may use. Every tool needs `query` except `save_panel` (`admin`); give agents `query` unless they should save panels.
+
+`/mcp` refuses a request whose `Origin` header is neither a loopback origin nor `server.public_url` (`403`), so a web page in your browser cannot drive a node on your machine (DNS rebinding).
 
 Telemetry may contain text written by anyone (log lines, span names, attribute values). To limit prompt injection, the bridge never returns telemetry as tool prose. Every result is wrapped in a delimited data block:
 

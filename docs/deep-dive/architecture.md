@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: The big picture of tiny-eye, covering the single binary, its components, the data flow, the fleet of nodes sharing storage, the three crates, the sources of truth, and where it differs from the spec's cluster design.
+description: The big picture of tiny-eye, covering the single binary, its components, the data flow, the fleet of nodes sharing storage, the crates, the sources of truth, and where it differs from the spec's cluster design.
 sidebar_position: 1
 ---
 
@@ -66,15 +66,16 @@ flowchart LR
 
 A node alone finds only its own manifest and keeps the single-node views. There is no coordinator and no peers list. How to run one, what each node sees and the limits: [Run a fleet](../examples/run-a-fleet.md).
 
-## The three crates
+## The crates
 
-The repository has three crates. `CLAUDE.md` states the rule: no layer, trait, crate or config knob without a second user.
+The repository has three crates for tiny-eye itself and one library. `CLAUDE.md` states the rule: no layer, trait, crate or config knob without a second user. The library, `mcp-oauth`, is separate because its second user is outside tiny-eye: any MCP server on axum that needs OAuth sign-in.
 
 | Crate | Owns | Does not know about |
 | --- | --- | --- |
 | `crates/tqs` | The TQS 3 model (`lib.rs`), the validator, the formula grammar and AST (`formula.rs`), and the compiler to one DuckDB SQL statement plus its runner (`compile.rs`). It also holds the mutation switches used by the conformance suite (`--features mutants`) | Storage, the hot tail, HTTP. It only expects views named `metrics_series`, `metrics_points`, `spans` and `logs` |
 | `crates/engine` | Everything between a decoded row and a query result: config (`config.rs`), generated tables (`build.rs`, `tables.rs`), WAL (`wal.rs`), object storage and key layout (`store.rs`), Parquet writer (`parquet.rs`), DuckDB setup and extensions (`duck.rs`), identities (`ids.rs`), the node with its write path, coordinator and pool (`node.rs`), the fleet's publish and refresh (`fleet.rs`), query execution (`query.rs`), self-metrics (`metrics.rs`) and dashboards (`dashboards.rs`) | Wire protocols, HTTP status codes |
-| `crates/server` | The binary: the router, auth and response types generated from `api/openapi.yaml` (`build.rs`), handlers (`handlers.rs`), protocol decoders (`receivers.rs`), the MCP bridge (`mcp.rs`), grammar export (`schemas.rs`), the embedded UI (`web.rs`), and the `tiny-eye-bench` binary (`src/bin/bench.rs`) | How rows are stored |
+| `crates/mcp-oauth` | OAuth 2.1 for an MCP server on axum: discovery metadata, dynamic client registration, the sign-in page, PKCE codes, rotating refresh tokens, revocation (`lib.rs`), and the `IdentityProvider` trait with built-in Argon2id accounts (`accounts.rs`) | tiny-eye: it takes a `Settings` and a provider, and answers `verify(token)` |
+| `crates/server` | The binary: the router, auth and response types generated from `api/openapi.yaml` (`build.rs`), handlers (`handlers.rs`), protocol decoders (`receivers.rs`), the MCP server for `/mcp` and the stdio bridge (`mcp.rs`), OTLP/gRPC (`grpc.rs`), grammar export (`schemas.rs`), the embedded UI (`web.rs`), and the `tiny-eye-bench` binary (`src/bin/bench.rs`) | How rows are stored |
 
 ## Inside the node
 
@@ -128,7 +129,7 @@ The spec (section 3) describes N stateless ingest nodes, N query nodes, one leas
 | Materialized panels as mergeable partials fed from envelopes (D5, D6) | Phase 1 built differently | A panel's finished points are stored in a node-local DuckDB file and extended as data settles; see [Materialized panels](materialized-panels.md) |
 | Laptop mode: a read-only client of a catalog snapshot in S3 (D10) | A laptop runs a normal node in the fleet (with `fleet.publish_interval: 0s` it publishes nothing) and reads the published copies | The same mechanism as the fleet, so there is nothing separate to build. It is a full node, not a read-only client: running it with a read-only storage key is not tested. See [Run a fleet](../examples/run-a-fleet.md) |
 | `traces_index`, `metrics_hist`, `events`/`links` columns, alert evaluator | Not built | Later milestones. See [Limitations and roadmap](limitations-and-roadmap.md) |
-| Ten crates (spec section 15.1) | Three crates | Fewer layers. A crate boundary needs a second user |
+| Ten crates (spec section 15.1) | Three crates and the `mcp-oauth` library | Fewer layers. A crate boundary needs a second user |
 
 What is kept unchanged: DuckLake as the catalog (D3), our own compactor and writer (D4), conditional create-only envelopes (D7), the per-node watermark (D8), absolute file paths (D9, now one catalog per node), TQS 3 as the only language (D11), and extensions shipped and pinned (D12).
 

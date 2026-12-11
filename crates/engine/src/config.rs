@@ -236,6 +236,28 @@ pub struct Query {
 #[serde(deny_unknown_fields)]
 pub struct Auth {
     pub tokens: Vec<TokenSpec>,
+    /// Sign-in for remote MCP clients (Claude and ChatGPT connectors): OAuth 2.1 on this node.
+    pub oauth: OAuth,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OAuth {
+    /// People who may sign in; empty = OAuth off. Needs `server.public_url`.
+    pub accounts: Vec<OAuthAccount>,
+    pub access_token_ttl: Dur,
+    pub refresh_token_ttl: Dur,
+    /// File for registered clients and refresh tokens (hashed); empty = in memory only.
+    pub store: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthAccount {
+    pub name: String,
+    /// Argon2id PHC string from `tiny-eye hash-password` (salted; never the password itself).
+    pub password_hash: String,
+    pub scopes: Vec<Scope>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -536,6 +558,19 @@ impl Config {
         if self.ingest.flush_bytes.0 == 0 || self.ingest.row_group_rows == 0 {
             bail!("ingest.flush_bytes and ingest.row_group_rows must be > 0");
         }
+        let url = self.server.public_url.as_str();
+        if !url.is_empty() {
+            let loopback = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+                .iter()
+                .any(|p| url.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with(':')));
+            let https = url.strip_prefix("https://").is_some_and(|h| !h.is_empty() && !h.contains('/'));
+            if !(https || loopback) || url.ends_with('/') {
+                bail!("server.public_url {url:?} must be an origin without a path: https://host[:port], or http:// on localhost");
+            }
+        }
+        if !self.auth.oauth.accounts.is_empty() && url.is_empty() {
+            bail!("auth.oauth.accounts needs server.public_url: the https:// address clients reach this node at (the OAuth issuer)");
+        }
         Ok(())
     }
 
@@ -551,6 +586,9 @@ impl Config {
         static PW: std::sync::LazyLock<regex::Regex> =
             std::sync::LazyLock::new(|| regex::Regex::new(r"(password=)\S+|(://[^:/@]+:)[^@]+(@)").expect("static regex"));
         c.catalog.url = PW.replace_all(&c.catalog.url, "${1}${2}<redacted>${3}").into_owned();
+        for a in &mut c.auth.oauth.accounts {
+            a.password_hash = "<redacted>".into();
+        }
         serde_norway::to_string(&c).unwrap_or_else(|e| format!("<config not printable: {e}>"))
     }
 

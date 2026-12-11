@@ -89,10 +89,19 @@ query:
   workers: 4                # DuckDB connections serving queries
 
 auth:
-  # Bearer tokens -> scopes (see docs/deep-dive/security.md). Empty list = auth disabled (local development).
+  # Bearer tokens -> scopes (see docs/deep-dive/security.md). With no tokens and no OAuth
+  # accounts, auth is off (local development).
   tokens: []
   #  - { token_env: TINY_EYE_INGEST_TOKEN, scopes: [ingest] }
   #  - { token_env: TINY_EYE_QUERY_TOKEN, scopes: [query] }
+  oauth:
+    # Remote MCP clients (Claude and ChatGPT connectors, Claude Code) sign in with OAuth 2.1 and
+    # get tokens for /mcp. Needs server.public_url. Hash a password with `tiny-eye hash-password`.
+    accounts: []
+    #  - { name: me, password_hash: "$argon2id$v=19$...", scopes: [query] }   # add admin for save_panel
+    access_token_ttl: 1h
+    refresh_token_ttl: 30d
+    store: ./data/oauth.json    # registered clients and refresh tokens (hashed); "" = memory only
 
 dashboards:
   # Dashboards are YAML files (keep them in git), loaded at start; saving in the UI rewrites the file.
