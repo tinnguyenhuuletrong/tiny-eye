@@ -78,6 +78,11 @@ jobs:
       # dist-test starts the unpacked tarball from another directory with an empty HOME: it must
       # load the extensions shipped next to it, serve the UI, take a log line and query it.
       - run: make dist dist-test
+      - name: The macOS binary runs on macOS 11 and newer
+        if: runner.os == 'macOS'
+        run: |
+          minos=$(otool -l "dist/tiny-eye-${{ matrix.name }}/tiny-eye" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+          echo "minos $minos" && test "$minos" = "11.0"
       - name: The tarball is the one install.sh asks for, and a tag matches the binary's version
         env:
           NAME: tiny-eye-${{ matrix.name }}

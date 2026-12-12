@@ -7,3 +7,4 @@ data
 ui/dist
 website/build
 website/.docusaurus
+dist
