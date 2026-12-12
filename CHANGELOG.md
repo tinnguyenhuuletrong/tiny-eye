@@ -3,9 +3,15 @@
 All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
-adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). There are no releases yet.
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.1.0-beta.1] - 2026-12-12
+
+The first release, a beta: a node works end to end and is tested against Prometheus, but APIs,
+the configuration and the storage layout may still change before 1.0.0
+([limitations and roadmap](docs/deep-dive/limitations-and-roadmap.md)).
 
 ### Added
 
@@ -183,4 +189,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). There are
   responses in Explore are ignored.
 - Demo shop exports metrics every 10 s (it fell back to the SDK's 60 s default).
 
-[Unreleased]: https://github.com/tinnguyenhuuletrong/tiny-eye/commits/main
+
+[Unreleased]: https://github.com/tinnguyenhuuletrong/tiny-eye/compare/v0.1.0-beta.1...HEAD
+[0.1.0-beta.1]: https://github.com/tinnguyenhuuletrong/tiny-eye/releases/tag/v0.1.0-beta.1

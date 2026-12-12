@@ -36,7 +36,7 @@ needs `curl` or `wget`, `tar` and `sha256sum` or `shasum`. It:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh \
-  | sh -s -- --version v0.1.0 --dir /opt/tiny-eye     # a given release, another directory
+  | sh -s -- --version v0.1.0-beta.1 --dir /opt/tiny-eye     # a given release, another directory
 ```
 
 `--version` (or `TINY_EYE_VERSION`) picks a release tag; `--dir` (or `TINY_EYE_INSTALL_DIR`) the
@@ -79,7 +79,7 @@ docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data 
 
 `127.0.0.1:` keeps the node on this machine (it starts with auth off); publish the ports on all
 interfaces only once [auth](../deep-dive/security.md) is on. Tags: `:latest` and `:<version>`
-(for example `:0.1.0`). Data, catalog and WAL live in the `/data` volume. Configure it with `-e TINY_EYE__SECTION__KEY=value` (see
+(for example `:0.1.0-beta.1`). Data, catalog and WAL live in the `/data` volume. Configure it with `-e TINY_EYE__SECTION__KEY=value` (see
 [Configuration](../deep-dive/configuration.md)). More in
 [Operations](../deep-dive/operations.md#containers).
 

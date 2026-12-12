@@ -6,7 +6,8 @@
 #   curl -fsSL .../install.sh | sh -s -- --version v0.1.0 --dir /opt/tiny-eye
 #
 # Options (or environment variables):
-#   --version <tag>   TINY_EYE_VERSION       release tag, e.g. v0.1.0 (default: the latest release)
+#   --version <tag>   TINY_EYE_VERSION       release tag, e.g. v0.1.0 (default: the latest release;
+#                                            before the first full release, the newest pre-release)
 #   --dir <dir>       TINY_EYE_INSTALL_DIR   install directory: new, empty, or an earlier install
 #                                            (default: ~/.tiny-eye)
 #   (TINY_EYE_DOWNLOAD_URL replaces the release URL, e.g. for a mirror: files are read from <url>/<file>)
@@ -41,6 +42,13 @@ fetch() {
   else
     die "needs curl or wget"
   fi
+}
+
+# The newest release's tag, pre-releases included (GitHub's /releases/latest skips them, so it
+# does not exist before the first full release). Prints nothing if there is none.
+newest_tag() {
+  fetch "https://api.github.com/repos/$REPO/releases?per_page=1" "$1" || return 1
+  sed -n 's/^ *"tag_name": *"\(v[0-9][A-Za-z0-9.+-]*\)".*/\1/p' "$1" | head -n 1
 }
 
 sha256() {
@@ -116,7 +124,16 @@ main() {
   trap 'exit 1' INT TERM
 
   say "downloading $url/$name.tar.gz"
-  fetch "$url/$name.tar.gz" "$tmp/$name.tar.gz" || die "download failed: $url/$name.tar.gz"
+  if ! fetch "$url/$name.tar.gz" "$tmp/$name.tar.gz" 2>/dev/null; then
+    # No full release yet: take the newest pre-release instead.
+    if [ -z "$version" ] && [ -z "${TINY_EYE_DOWNLOAD_URL:-}" ] && version=$(newest_tag "$tmp/releases.json") && [ -n "$version" ]; then
+      url="https://github.com/$REPO/releases/download/$version"
+      say "no full release yet; downloading the newest pre-release, $version"
+      fetch "$url/$name.tar.gz" "$tmp/$name.tar.gz" || die "download failed: $url/$name.tar.gz"
+    else
+      die "download failed: $url/$name.tar.gz"
+    fi
+  fi
   fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS" || die "download failed: $url/SHA256SUMS"
   want=$(awk -v f="$name.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
   [ -n "$want" ] || die "SHA256SUMS has no entry for $name.tar.gz"

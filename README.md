@@ -13,8 +13,9 @@ disk or S3 and answers queries that return the same points as Prometheus.
   <img src="docs/assets/getting-started.gif" alt="Starting tiny-eye and the demo shop, then the web UI: a live dashboard, layout editing, Explore, a trace waterfall and log patterns" width="100%">
 </a>
 
-> **Pre-release.** A node works end to end and is tested against Prometheus; several nodes can
-> share one bucket as a fleet. APIs and the storage layout may still change. See [Status](#status).
+> **Beta (v0.1.0-beta.1).** A node works end to end and is tested against Prometheus; several
+> nodes can share one bucket as a fleet. APIs, the config and the storage layout may still change
+> before 1.0.0. See [Status](#status).
 
 | | |
 | :--- | :--- |
