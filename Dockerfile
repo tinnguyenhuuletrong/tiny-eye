@@ -10,7 +10,7 @@
 # so arm64 is not compiled under emulation).
 ARG BINARY=source
 
-FROM node:20-bookworm-slim AS ui
+FROM node:22-bookworm-slim AS ui
 WORKDIR /src
 COPY api ./api
 COPY ui/package.json ui/package-lock.json ./ui/
@@ -61,13 +61,13 @@ FROM from-${BINARY} AS bin
 FROM debian:bookworm-slim
 # git: the config folder's history (every saved change is a commit).
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --home /data tinyeye && mkdir -p /data && chown tinyeye /data
+    && useradd --system --uid 10001 --create-home --home-dir /home/tinyeye tinyeye && mkdir -p /data && chown tinyeye /data
 COPY --from=bin /out/tiny-eye /usr/local/bin/tiny-eye
-COPY --from=bin /out/duckdb_ext /opt/tiny-eye/duckdb_ext
-# Facts of the image, not choices: the rest is in /data/tiny-eye.yaml, which the first start
-# writes (with dashboards/ beside it and data/ under it), like a Postgres data directory.
-ENV TINY_EYE__SERVER__LISTEN=0.0.0.0:7070 \
-    TINY_EYE__DUCKDB__EXTENSION_DIR=/opt/tiny-eye/duckdb_ext
+COPY --from=bin /out/duckdb_ext /usr/local/bin/duckdb_ext
+# The extensions sit next to the binary, where the default finds them. Listening on every
+# interface is the one choice the image makes; the rest is in /data/tiny-eye.yaml, which the
+# first start writes (dashboards/ beside it, data/ under it), like a Postgres data directory.
+ENV TINY_EYE__SERVER__LISTEN=0.0.0.0:7070
 USER tinyeye
 WORKDIR /data
 VOLUME /data

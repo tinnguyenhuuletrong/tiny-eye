@@ -223,8 +223,9 @@ async fn main() -> Result<()> {
         }
         Cmd::Run { config } => config,
     };
+    let default = config_path.is_none();
     let file = config_file(config_path)?;
-    let first = server::folder::first_start(&file, || Ok(Config::load_text(None, &file)?.dashboards.dir.into()))?;
+    let first = server::folder::first_start(&file, default, || Ok(Config::load_text(None, &file)?.dashboards.dir.into()))?;
     let cfg = Config::load(&file)?;
     tracing::debug!("effective config (tiny-eye config prints it):\n{}", cfg.redacted_yaml());
     let repo = open_repo(&file, &cfg, first);

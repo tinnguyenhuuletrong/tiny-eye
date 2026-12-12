@@ -2,8 +2,6 @@
 # tiny-eye config for the machine example: fast flushes, and the dashboards an assistant builds.
 # Paths are relative to this file: data under examples/machine/data, dashboards in
 # examples/machine/dashboards.
-duckdb:
-  extension_dir: ../../.tools/duckdb_ext
 ingest:
   flush_interval: 15s
 coordinator:

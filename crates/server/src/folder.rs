@@ -10,16 +10,27 @@ use std::sync::Mutex;
 
 /// The config a first start writes: comments only, so every value is the built-in default.
 pub const STARTER: &str = include_str!("../../../config/starter.yaml");
+/// The first line of the `.gitignore` tiny-eye writes (and so may rewrite).
+const IGNORE_HEADER: &str = "# tiny-eye keeps only its config and dashboards in git; data/ and secrets stay out.";
 /// The dashboards a first start writes when the folder has none.
 const EXAMPLE_DASHBOARDS: [(&str, &str); 1] = [("self.yaml", include_str!("../../../dashboards/self.yaml"))];
 
 /// Writes `file` (and the example dashboards, if `dashboards_dir` does not exist) when `file`
-/// does not exist yet. Returns whether it did: this is a first start.
-pub fn first_start(file: &Path, dashboards_dir: impl Fn() -> Result<PathBuf>) -> Result<bool> {
+/// does not exist yet. Returns whether it did: this is a first start. A file named with
+/// `--config` (not `default`) starts a folder only where there is none yet, or an empty one: a
+/// mistyped path next to other files fails instead of starting an empty node.
+pub fn first_start(file: &Path, default: bool, dashboards_dir: impl Fn() -> Result<PathBuf>) -> Result<bool> {
     if file.exists() {
         return Ok(false);
     }
     let dir = engine::config::folder_of(file);
+    if !default && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()) {
+        bail!(
+            "no config file {}: check the path (a new config folder starts in a new or empty folder; \
+             to use this one, create the file, empty or not)",
+            file.display()
+        );
+    }
     std::fs::create_dir_all(&dir).with_context(|| format!("creating the config folder {}", dir.display()))?;
     std::fs::write(file, STARTER).with_context(|| format!("writing {}", file.display()))?;
     let dashboards = dashboards_dir()?;
@@ -68,6 +79,7 @@ impl Repo {
         if repo.run(&["--version"]).is_err() {
             return Opened::Off("git is not installed: saves work, but have no history".into());
         }
+        let mut ours = false;
         match repo.run(&["rev-parse", "--show-toplevel"]) {
             Ok(top) => {
                 let same = |a: &Path| std::fs::canonicalize(a).ok();
@@ -80,24 +92,45 @@ impl Repo {
                 }
             }
             Err(_) => {
-                if let Err(e) = repo.init(keep) {
+                if let Err(e) = repo.run(&["init", "-q"]) {
                     return Opened::Off(format!("git init in {} failed: {e:#}", dir.display()));
                 }
+                ours = true;
             }
+        }
+        if let Err(e) = repo.write_ignore(keep, ours) {
+            return Opened::Off(format!("writing {}/.gitignore failed: {e:#}", dir.display()));
         }
         Opened::Repo(repo)
     }
 
-    fn init(&self, keep: &[&str]) -> Result<()> {
-        self.run(&["init", "-q"])?;
-        let ignore = self.dir.join(".gitignore");
-        if !ignore.exists() {
-            let mut text =
-                String::from("# tiny-eye keeps only its config and dashboards in git; data/ and secrets stay out.\n/*\n!/.gitignore\n");
-            for k in keep {
-                text.push_str(&format!("!/{}\n", k.trim_end_matches('/')));
+    /// The `.gitignore` tiny-eye owns: everything out but `keep`, rewritten at each start so a
+    /// moved or nested dashboards folder stays in. It is created only in a repository tiny-eye
+    /// made (`new`); a repository of yours keeps its own rules, and so does a `.gitignore` you wrote.
+    fn write_ignore(&self, keep: &[&str], new: bool) -> Result<()> {
+        let path = self.dir.join(".gitignore");
+        match std::fs::read_to_string(&path) {
+            Ok(t) if !t.starts_with(IGNORE_HEADER) => return Ok(()),
+            Err(_) if !new => return Ok(()),
+            _ => {}
+        }
+        let mut lines = vec![IGNORE_HEADER.to_string(), "/*".into(), "!/.gitignore".into()];
+        for k in keep {
+            // git cannot re-include a path whose parent is excluded: open each parent first.
+            let parts: Vec<&str> = k.trim_matches('/').split('/').collect();
+            for i in 1..parts.len() {
+                let parent = parts[..i].join("/");
+                for l in [format!("!/{parent}/"), format!("/{parent}/*")] {
+                    if !lines.contains(&l) {
+                        lines.push(l);
+                    }
+                }
             }
-            std::fs::write(&ignore, text)?;
+            lines.push(format!("!/{}", parts.join("/")));
+        }
+        let text = lines.join("\n") + "\n";
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&path, text)?;
         }
         Ok(())
     }
@@ -113,6 +146,10 @@ impl Repo {
             if p.exists() && inside.is_some_and(|(a, d)| a.starts_with(&d)) {
                 spec.push(p.display().to_string());
             }
+        }
+        // Without a path git would stage the whole worktree: data and secrets included.
+        if spec.is_empty() {
+            return Ok(false);
         }
         let on = |args: &[&str]| -> Result<String> {
             let all: Vec<&str> = args.iter().copied().chain(["--"]).chain(spec.iter().map(String::as_str)).collect();
@@ -182,8 +219,8 @@ mod tests {
     fn a_first_start_writes_the_config_and_dashboards_and_commits_only_them() {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("tiny-eye.yaml");
-        assert!(first_start(&file, || Ok(d.path().join("dashboards"))).unwrap());
-        assert!(!first_start(&file, || Ok(d.path().join("dashboards"))).unwrap(), "only once");
+        assert!(first_start(&file, true, || Ok(d.path().join("dashboards"))).unwrap());
+        assert!(!first_start(&file, true, || Ok(d.path().join("dashboards"))).unwrap(), "only once");
         std::fs::create_dir_all(d.path().join("data")).unwrap();
         std::fs::write(d.path().join("data/catalog.ducklake"), "x").unwrap();
         std::fs::write(d.path().join("tiny-eye.env"), "TOKEN=secret").unwrap();
@@ -239,6 +276,50 @@ mod tests {
             Opened::Repo(_) => panic!("~/tiny-eye.yaml must not turn the home folder into a repository"),
         }
         assert!(!d.path().join(".git").exists());
+    }
+
+    #[test]
+    fn a_mistyped_config_path_fails_instead_of_starting_empty() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("tiny-eye.yaml"), "").unwrap();
+        let typo = d.path().join("tiny-eye.yml");
+        let e = first_start(&typo, false, || Ok(d.path().join("dashboards"))).unwrap_err();
+        assert!(format!("{e:#}").contains("check the path"), "{e:#}");
+        assert!(!typo.exists());
+        let new = d.path().join("new/tiny-eye.yaml");
+        assert!(first_start(&new, false, || Ok(d.path().join("new/dashboards"))).unwrap(), "a new folder starts");
+    }
+
+    #[test]
+    fn a_moved_or_nested_dashboards_folder_stays_in_git() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("tiny-eye.yaml"), "").unwrap();
+        repo(d.path()).commit(&[&d.path().join("tiny-eye.yaml")], "first").unwrap();
+        let boards = d.path().join("ui/boards");
+        std::fs::create_dir_all(&boards).unwrap();
+        std::fs::write(boards.join("x.yaml"), "x").unwrap();
+        std::fs::write(d.path().join("ui/other.txt"), "x").unwrap();
+        let r = match Repo::open(d.path(), &["tiny-eye.yaml", "ui/boards"]) {
+            Opened::Repo(r) => r,
+            Opened::Off(why) => panic!("{why}"),
+        };
+        assert!(r.commit(&[&boards], "moved").unwrap());
+        assert_eq!(files(d.path()), [".gitignore", "tiny-eye.yaml", "ui/boards/x.yaml"]);
+        let status = Command::new("git").arg("-C").arg(d.path()).args(["status", "--porcelain"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&status.stdout), "", "ui/other.txt stays ignored");
+    }
+
+    #[test]
+    fn a_repository_of_your_own_is_never_swept_in_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| Command::new("git").arg("-C").arg(d.path()).args(args).output().unwrap();
+        git(&["init", "-q"]);
+        std::fs::write(d.path().join("tiny-eye.env"), "TOKEN=secret").unwrap();
+        let r = repo(d.path());
+        assert!(!d.path().join(".gitignore").exists(), "your repository keeps its own ignore rules");
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(!r.commit(&[&elsewhere.path().join("x.yaml")], "nothing of ours").unwrap());
+        assert!(files(d.path()).is_empty(), "no path, no commit: tiny-eye.env stays untracked");
     }
 
     #[test]

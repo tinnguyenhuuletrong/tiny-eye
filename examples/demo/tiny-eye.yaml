@@ -1,8 +1,6 @@
 # yaml-language-server: $schema=../../schema/generated/config.schema.json
 # tiny-eye config for the demo: fast flushes and the demo dashboards. Paths are relative to
 # this file: data under examples/demo/data, dashboards in examples/demo/dashboards.
-duckdb:
-  extension_dir: ../../.tools/duckdb_ext
 ingest:
   flush_interval: 15s
 coordinator:

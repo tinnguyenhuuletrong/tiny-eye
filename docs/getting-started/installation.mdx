@@ -68,14 +68,13 @@ A tarball holds:
 tiny-eye-linux-amd64/
   tiny-eye                         the binary, web UI embedded
   duckdb_ext/v2.0.1/linux_amd64/   icu, ducklake, httpfs, postgres_scanner (pinned DuckDB extensions)
-  dashboards/self.yaml             a dashboard of tiny-eye's own metrics
   LICENSE  README.md
 ```
 
 The binary finds the extensions next to itself, from any working directory and through a
 symlink: the default `duckdb.extension_dir` is `{exe_dir}/duckdb_ext`, where `{exe_dir}` is the
-directory of the running binary ([Offline extensions](#offline-extensions)). Data and
-dashboards are found relative to the working directory, like any relative path in the config.
+directory of the running binary ([Offline extensions](#offline-extensions)). Config,
+dashboards and data live in the [config folder](#the-config-folder), `~/.tiny-eye` by default.
 
 :::note[Downloading by hand]
 Download the tarball and `SHA256SUMS` from the release page, check them with
@@ -229,8 +228,11 @@ auto-install turned off:
 
 - **Release tarball:** the default, `{exe_dir}/duckdb_ext`, is the `duckdb_ext/` directory next to
   the binary. Nothing is downloaded.
-- **Container image:** `/opt/tiny-eye/duckdb_ext`, set by the image.
-- **From source:** `config/dev.yaml` and the examples point at `.tools/duckdb_ext` (`make ext`).
+- **Container image:** the same, `duckdb_ext/` next to the binary.
+- **From source:** a binary built in the clone (`target/<profile>/tiny-eye`) finds
+  `.tools/duckdb_ext` (`make ext`).
+
+You never need to set `duckdb.extension_dir`; set it only to keep the extensions somewhere else.
 
 When the directory does not exist (for example `target/release/tiny-eye` started without a
 config), the node logs a warning and DuckDB installs the extensions from its extension host into

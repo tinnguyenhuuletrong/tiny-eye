@@ -16,8 +16,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Relative paths in the config are relative to the config file, not to the working directory.
   The examples keep their data beside their config (`examples/demo/data`, `config/data`).
 - The container runs with `--config /data/tiny-eye.yaml`: the `/data` volume is the config
-  folder (dashboards included, git in the image). The path environment variables are gone.
+  folder (dashboards included, git in the image). The path environment variables are gone, so
+  a volume from 0.1.0-beta.1 keeps its old data at `/data/objects`, `/data/catalog.ducklake`
+  and so on, where this version does not look: move them under `/data/data/`.
+- `--config` naming a missing file next to other files fails ("check the path") instead of
+  starting an empty node; a new or empty folder still starts a new config folder.
 - Release tarballs no longer carry `dashboards/`: the binary writes them on its first start.
+- No config names the DuckDB extensions: the default finds them next to the binary (release,
+  container) or, for a binary built in a clone, in `.tools/duckdb_ext`. The image keeps them
+  next to the binary and drops `TINY_EYE__DUCKDB__EXTENSION_DIR`.
+- The container's user has its own home (`/home/tinyeye`), so the `/data` volume gets git
+  history; the image builds its web UI with Node 22 (Node 20's npm skipped a native module on
+  arm64).
 
 ## [0.1.0-beta.1] - 2026-12-12
 

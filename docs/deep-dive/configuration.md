@@ -182,7 +182,7 @@ Relative paths are relative to the process's working directory.
 | :--- | :--- |
 | `config/default.yaml` | Every default; embedded. |
 | `config/starter.yaml` | What a first start writes into an empty folder: comments only. |
-| `config/dev.yaml` | Local development (`make run`): extensions from `.tools/duckdb_ext`, the repository's dashboards, data under `config/data`, `flush_interval: 10s`, `checkpoint_interval: 2s`, `hot_grace: 5s`. |
+| `config/dev.yaml` | Local development (`make run`): the repository's dashboards, data under `config/data`, `flush_interval: 10s`, `checkpoint_interval: 2s`, `hot_grace: 5s`. |
 | `examples/demo/tiny-eye.yaml` | The demo (`make demo`): data under `examples/demo/data`, the demo dashboards. |
 
 ## Effective configuration

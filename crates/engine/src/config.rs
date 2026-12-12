@@ -38,16 +38,26 @@ pub fn folder_of(file: &Path) -> PathBuf {
     file.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// `{exe_dir}` → the binary's directory. Only the built-in default may fall back to DuckDB's own
-/// install when its directory is missing (a `cargo build` binary has no `duckdb_ext/` beside it);
-/// a path the operator set is kept, so a typo fails at start instead of downloading extensions.
+/// `{exe_dir}` → the binary's directory. The built-in default (`{exe_dir}/duckdb_ext`, where a
+/// release keeps them) also finds a clone's `.tools/duckdb_ext` (`make ext`) from a binary built
+/// in `target/<profile>/`, so no config file needs to name extensions. When neither exists, only
+/// the default falls back to DuckDB's own install; a path the operator set is kept, so a typo
+/// fails at start instead of downloading extensions.
 fn resolve_extension_dir(raw: &str, is_default: bool) -> String {
-    let dir = raw.replace(EXE_DIR, &exe_dir());
-    if is_default && !std::path::Path::new(&dir).is_dir() {
-        tracing::warn!("no extensions at {dir:?} (the default, next to the binary): DuckDB installs them from the network instead");
-        return String::new();
+    resolve_extension_dir_from(raw, is_default, &exe_dir())
+}
+
+fn resolve_extension_dir_from(raw: &str, is_default: bool, exe: &str) -> String {
+    let dir = raw.replace(EXE_DIR, exe);
+    if !is_default || Path::new(&dir).is_dir() {
+        return dir;
     }
-    dir
+    let clone = Path::new(exe).ancestors().nth(2).map(|repo| repo.join(".tools/duckdb_ext"));
+    if let Some(c) = clone.filter(|c| c.is_dir()) {
+        return c.display().to_string();
+    }
+    tracing::warn!("no extensions at {dir:?} (the default, next to the binary): DuckDB installs them from the network instead");
+    String::new()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -801,6 +811,24 @@ mod tests {
             ("s3://b/p", "postgres:host=db", "/abs/f"),
             "URLs and absolute paths are kept"
         );
+    }
+
+    #[test]
+    fn a_binary_built_in_a_clone_finds_its_extensions() {
+        let repo = tempfile::tempdir().expect("dir");
+        let exe = repo.path().join("target/release");
+        std::fs::create_dir_all(&exe).expect("mkdir");
+        let exe = exe.display().to_string();
+        assert_eq!(resolve_extension_dir_from("{exe_dir}/duckdb_ext", true, &exe), "", "nothing anywhere: DuckDB's own install");
+        std::fs::create_dir_all(repo.path().join(".tools/duckdb_ext")).expect("mkdir");
+        assert_eq!(
+            resolve_extension_dir_from("{exe_dir}/duckdb_ext", true, &exe),
+            repo.path().join(".tools/duckdb_ext").display().to_string(),
+            "make ext's copy in the clone"
+        );
+        std::fs::create_dir_all(format!("{exe}/duckdb_ext")).expect("mkdir");
+        assert_eq!(resolve_extension_dir_from("{exe_dir}/duckdb_ext", true, &exe), format!("{exe}/duckdb_ext"), "next to the binary first");
+        assert_eq!(resolve_extension_dir_from("/set/by/you", false, &exe), "/set/by/you", "an operator's path is never replaced");
     }
 
     #[test]
