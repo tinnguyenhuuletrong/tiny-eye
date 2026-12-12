@@ -4,6 +4,11 @@
 #   docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data tiny-eye
 # Configuration: TINY_EYE__SECTION__KEY environment variables (see config/default.yaml), or mount
 # a file and pass `--config /path/file.yaml`.
+#
+# BINARY=source (default) compiles tiny-eye here. BINARY=dist takes the binary and extensions from
+# release tarballs unpacked in release-bin/ (the release workflow: they are built natively there,
+# so arm64 is not compiled under emulation).
+ARG BINARY=source
 
 FROM node:20-bookworm-slim AS ui
 WORKDIR /src
@@ -42,11 +47,22 @@ RUN plat="linux_$(dpkg --print-architecture)" && mkdir -p "/ext/${DUCKDB_VERSION
       curl -sSfL "https://extensions.duckdb.org/${DUCKDB_VERSION}/${plat}/${e}.duckdb_extension.gz" | gunzip > "/ext/${DUCKDB_VERSION}/${plat}/${e}.duckdb_extension"; \
     done
 
+FROM scratch AS from-source
+COPY --from=build /tiny-eye /out/tiny-eye
+COPY --from=ext /ext /out/duckdb_ext
+
+FROM scratch AS from-dist
+ARG TARGETARCH
+COPY release-bin/tiny-eye-linux-${TARGETARCH}/tiny-eye /out/tiny-eye
+COPY release-bin/tiny-eye-linux-${TARGETARCH}/duckdb_ext /out/duckdb_ext
+
+FROM from-${BINARY} AS bin
+
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home /data tinyeye && mkdir -p /data /etc/tiny-eye && chown tinyeye /data
-COPY --from=build /tiny-eye /usr/local/bin/tiny-eye
-COPY --from=ext /ext /opt/tiny-eye/duckdb_ext
+COPY --from=bin /out/tiny-eye /usr/local/bin/tiny-eye
+COPY --from=bin /out/duckdb_ext /opt/tiny-eye/duckdb_ext
 COPY --chown=tinyeye dashboards /etc/tiny-eye/dashboards
 ENV TINY_EYE__SERVER__LISTEN=0.0.0.0:7070 \
     TINY_EYE__DUCKDB__EXTENSION_DIR=/opt/tiny-eye/duckdb_ext \
