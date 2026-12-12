@@ -9,6 +9,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). There are
 
 ### Added
 
+- Claude.ai and ChatGPT connectors draw answers in the chat (MCP Apps): `run_tqs`,
+  `get_trace_waterfall`, `search_logs` and `get_dashboard` results open one view compiled into the
+  binary (`ui://tiny-eye/view.html`): charts, stats, tables, waterfalls, log lines and whole
+  dashboards with a time picker. The view's rows travel in `_meta`, never as text the model reads.
+- OAuth 2.1 sign-in for `/mcp`, as the reusable `mcp-oauth` crate: discovery metadata, client ID
+  metadata documents (Claude's default) and dynamic registration, PKCE, rotating refresh tokens
+  with reuse detection, revocation. Accounts come from `auth.oauth.accounts` with Argon2id hashes
+  (`tiny-eye hash-password`); a configurable lockout (`auth.oauth.lockout_failures`,
+  `auth.oauth.lockout`); a password change signs that account out.
+- MCP over streamable HTTP at `/mcp` on the node, next to the stdio bridge: a TQS primer at
+  `initialize`, dashboards as resources, and task tools (`get_trace_waterfall`, `search_logs`,
+  `list_dashboards`, `get_dashboard`, admin-only `save_panel`). A token sees only the tools its
+  scopes allow.
+- OTLP over gRPC on `:4317` (metrics, traces, logs; same tokens as HTTP), on by default.
 - Prebuilt releases: a `v*` tag builds `tiny-eye-<os>-<arch>.tar.gz` for Linux amd64 and arm64
   and macOS arm64 (binary with the web UI embedded, the pinned DuckDB extensions, dashboards) and
   attaches them with `SHA256SUMS` to a GitHub release, next to the container image. `install.sh`

@@ -1,6 +1,6 @@
 ---
 title: Why tiny-eye
-description: What makes tiny-eye different, each with the evidence behind it, including materialized panels kept up to date incrementally.
+description: What makes tiny-eye different, each with the evidence behind it, from Parquet you own to charts drawn in Claude and ChatGPT.
 sidebar_position: 2
 ---
 
@@ -15,6 +15,7 @@ does not have yet. Nothing in the second group is shipped.
 | [Your telemetry is open Parquet you own](#your-telemetry-is-open-parquet-you-own) | Built | [Storage format](../deep-dive/storage-format.md) |
 | [Results are proven, not claimed](#results-are-proven-not-claimed) | Built | [Conformance](../deep-dive/evidence/tqs-coverage.md), [end to end](../deep-dive/evidence/e2e.md) |
 | [One query language for people, dashboards and agents](#one-query-language-for-people-dashboards-and-agents) | Built | [TQS reference](../deep-dive/tqs-reference.md) |
+| [Ask Claude or ChatGPT, get a chart](#ask-claude-or-chatgpt-get-a-chart) | Built | [AI agents guide](../examples/ai-agents-mcp.md), tests: `crates/server/tests/mcp.rs`, `oauth.rs` |
 | [Acknowledged means queryable](#acknowledged-means-queryable) | Built | [Query engine](../deep-dive/query-engine.md#views-the-lake-plus-the-hot-tail-counted-once) |
 | [Panel cost grows with series and steps, not window size](#panel-cost-grows-with-series-and-steps-not-window-size) | Built | [Performance](../deep-dive/performance.md#the-window-evaluation-change-37-s-to-058-s) |
 | [Maintenance only rewrites what changed](#maintenance-only-rewrites-what-changed) | Built | [Catalog and maintenance](../deep-dive/catalog-and-maintenance.md), [MinIO benchmark](../deep-dive/evidence/bench-s3.md) |
@@ -65,6 +66,22 @@ in one round trip instead of guessing what was silently dropped. Every string is
 parameter, so a label value can never become SQL. See the
 [TQS reference](../deep-dive/tqs-reference.md) and [Connect an AI agent](../examples/ai-agents-mcp.md).
 
+## Ask Claude or ChatGPT, get a chart
+
+![Claude.ai with the tiny-eye connector: the shop dashboard, a chart of requests by route, the slowest failed checkout's waterfall, error logs](../assets/claude-connector.gif)
+
+The node is an MCP server at `/mcp`, so Claude.ai, ChatGPT, Claude Code and Cursor connect to it
+directly, with no plugin or proxy to run. Two things make that work from a chat on the web:
+
+| | What it means for you | How |
+| :--- | :--- | :--- |
+| **Sign-in built in** | Add the connector, sign in once in the browser, stay signed in for 30 days. No identity provider to set up | OAuth 2.1 with accounts from your config (Argon2id hashes from `tiny-eye hash-password`); reusable as the `mcp-oauth` crate |
+| **Answers drawn in the chat** | Charts, tables, trace waterfalls, log lines and whole dashboards with a time picker, not JSON | MCP Apps: one view compiled into the binary; hosts without it get text |
+
+The data an agent reads is fenced as data, so a log line cannot pass as an instruction, and the
+drawn view's rows never reach the model as plain text. See
+[Security](../deep-dive/security.md) and [AI agents over MCP](../examples/ai-agents-mcp.md).
+
 ## Acknowledged means queryable
 
 A write is acknowledged once its rows are in the write-ahead log and the in-memory hot tail.
@@ -114,8 +131,8 @@ Compaction is what keeps trace lookups cheap on object storage: an absent trace 
 
 ## One binary, defined by YAML
 
-Ingest (remote-write, OTLP/HTTP, Loki push), storage maintenance, the query API, the web UI and
-the MCP bridge run in one process. The API (`api/openapi.yaml`), the stored tables
+Ingest (remote-write, OTLP over HTTP and gRPC, Loki push), storage maintenance, the query API,
+the web UI and the MCP server run in one process. The API (`api/openapi.yaml`), the stored tables
 (`schema/tables.yaml`) and every default (`config/default.yaml`) are each defined once; the
 router, Arrow schemas, DDL, UI types and MCP tools are generated from them. Dashboards are YAML
 files in git, and a layout change in the UI is saved back to the file. See
