@@ -26,8 +26,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   container) or, for a binary built in a clone, in `.tools/duckdb_ext`. The image keeps them
   next to the binary and drops `TINY_EYE__DUCKDB__EXTENSION_DIR`.
 - The container's user has its own home (`/home/tinyeye`), so the `/data` volume gets git
-  history; the image builds its web UI with Node 22 (Node 20's npm skipped a native module on
-  arm64).
+  history.
+- Node 26 (the current LTS) builds the web UI and the docs site, named once in `.nvmrc` (CI,
+  releases and the image use it). Node 20's npm skipped a native module on arm64, so
+  `make docker` failed there.
 
 ## [0.1.0-beta.1] - 2026-12-12
 
