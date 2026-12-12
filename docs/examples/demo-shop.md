@@ -18,14 +18,8 @@ flowchart LR
   U[dashboards, curl + TQS, MCP agents] --> T
 ```
 
-Both services are one TypeScript file, `examples/demo/app/server.ts`, on Bun (`Bun.serve`) with the
-OpenTelemetry JS SDK. Bun's HTTP server does not go through `node:http`, so nothing is
-auto-instrumented: the file emits its own server and client spans, propagates the trace context
-between the two services, and records the `http.server.request.duration` metric. The two services use the two OTLP
-transports: `shop-api` exports over gRPC (port 4317) and `payments` over HTTP protobuf (port
-7070), so one checkout trace joins spans that arrived both ways. If you set
-`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`) before
-`make demo-app`, both services use your settings, over one transport. The shop has realistic trouble built in:
+Two Bun services send OpenTelemetry: `shop-api` over gRPC (:4317) and `payments` over HTTP
+(:7070), and one checkout trace joins both. The shop has realistic trouble built in:
 
 - search is sometimes slow;
 - about 6 % of card authorizations hit a 1.5 to 2.7 s provider stall, and half of those time out,
@@ -37,16 +31,32 @@ Every error writes a log line that carries its trace id.
 
 ## Run it
 
-Prerequisites: Rust (for tiny-eye), [Bun](https://bun.sh) 1.x, Docker (for k6), and `jq`.
+From a clone of the repository:
+
+| Tool | Needed for |
+| :--- | :--- |
+| Rust ([rustup](https://rustup.rs)) and a C/C++ compiler | building tiny-eye (the first build compiles DuckDB: several minutes) |
+| Node.js 20+ | building the web UI |
+| [Bun](https://bun.sh) 1.x | the shop app |
+| Docker | the k6 load only |
+| `jq` | the helper scripts only |
 
 ```bash
-make tools                 # once: pinned DuckDB extensions (+ Prometheus for the test suite)
-make demo                  # terminal 1: tiny-eye on :7070 with examples/demo/tiny-eye.yaml
+make demo                  # terminal 1: build, then tiny-eye on :7070 with examples/demo/tiny-eye.yaml
 make demo-app              # terminal 2: shop-api :3000 + payments :3001
 make demo-load             # terminal 3: k6 for 3 minutes
 ```
 
 For a longer run, use `DURATION=10m make demo-load`.
+
+:::tip[Already installed tiny-eye? Skip the Rust build]
+Run the installed binary with the demo config instead of `make demo`; then only Bun (and Docker
+for the load) is needed:
+
+```bash
+TINY_EYE__DUCKDB__EXTENSION_DIR=~/.tiny-eye/duckdb_ext ~/.tiny-eye/tiny-eye --config examples/demo/tiny-eye.yaml
+```
+:::
 
 To check that both transports deliver, run `./examples/demo/check-transports.sh` while traffic
 flows. It counts each service's spans, log lines and request-counter value over the last 10
@@ -181,46 +191,23 @@ its waterfall) and Logs (try the Patterns tab) are in the left rail.
 
 ![The Shop overview dashboard](../assets/ui-dashboard.jpg)
 
-## Connect an AI agent (MCP)
+## Ask an AI about it
 
-`tiny-eye mcp` is a stdio MCP server that forwards to a running node. Its tools are generated
-from `api/openapi.yaml` and listed in [MCP tools](../reference/mcp-tools.md):
-`discover_telemetry_catalog`, `validate_tqs`, `run_tqs`. It has read-only access.
-
-`make demo` already built the binary. Then:
-
-**Claude Code**
+With the shop running, connect Claude Code to the node:
 
 ```bash
-claude mcp add tiny-eye -- "$PWD/target/release/tiny-eye" mcp --url http://127.0.0.1:7070
+claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp
 ```
 
-**Claude Desktop, Cursor and other MCP clients** (`mcpServers` in the client's config file):
+Then ask:
 
-```json
-{
-  "mcpServers": {
-    "tiny-eye": {
-      "command": "/absolute/path/to/tiny-eye/target/release/tiny-eye",
-      "args": ["mcp", "--url", "http://127.0.0.1:7070"]
-    }
-  }
-}
-```
-
-With auth enabled on the node (`auth.tokens` in the config), add
-`--token-env TINY_EYE_QUERY_TOKEN` and set that variable in the client's environment.
-
-Things to ask once k6 has been running for a few minutes:
-
+- "Show me the shop dashboard."
 - "Which route of shop-api has the worst p99 latency right now, and why?"
 - "Find the slowest failed checkout in the last 15 minutes and show me its spans."
 - "What are the most common error log patterns, and which service do they come from?"
 - "Compare card authorization latency for ok, declined and timeout outcomes."
 
-The agent discovers metric and label names with `discover_telemetry_catalog`, writes TQS, and
-fixes its own mistakes from the problem codes `validate_tqs` returns. Telemetry text comes back
-inside a `<data>` block so it is not mistaken for instructions. Details:
+To see the answers drawn as charts in Claude.ai or ChatGPT, and for other clients:
 [AI agents over MCP](ai-agents-mcp.md).
 
 ## Other senders
@@ -234,6 +221,17 @@ inside a `<data>` block so it is not mistaken for instructions. Details:
 
 The demo exercises the OTLP path only; remote-write is covered by `make e2e`. See
 [Sending data](sending-data.md).
+
+## How the app is instrumented
+
+Both services are one TypeScript file, `examples/demo/app/server.ts`, on Bun (`Bun.serve`) with the
+OpenTelemetry JS SDK. Bun's HTTP server does not go through `node:http`, so nothing is
+auto-instrumented: the file emits its own server and client spans, propagates the trace context
+between the two services, and records the `http.server.request.duration` metric. The two services use the two OTLP
+transports: `shop-api` exports over gRPC (port 4317) and `payments` over HTTP protobuf (port
+7070), so one checkout trace joins spans that arrived both ways. If you set
+`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`) before
+`make demo-app`, both services use your settings, over one transport.
 
 ## Troubleshooting
 

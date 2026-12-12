@@ -8,7 +8,8 @@ import styles from "./index.module.css";
 // Every claim on this page is backed by the docs it links to; numbers come from docs/deep-dive/evidence.
 const QUICKSTART = "/docs/getting-started/quickstart";
 const MCP_GUIDE = "/docs/examples/ai-agents-mcp";
-const MCP_ADD = "claude mcp add tiny-eye -- tiny-eye mcp --url http://127.0.0.1:7070";
+const MCP_ADD = "claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp";
+const INSTALL = "curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh";
 
 const WHY = "/docs/getting-started/why-tiny-eye";
 // "What makes it different": built items only, plus planned ones labelled as such (see the docs page).
@@ -20,17 +21,17 @@ const DIFFERENT: { title: string; text: string; anchor: string; planned?: boolea
   },
   {
     title: "Queryable once acknowledged",
-    text: "On the node that received them, rows are queryable at once: queries read the lake and the in-memory hot tail together, each row counted once.",
+    text: "A row can be queried the moment the node accepts it, before it is written to a file. Each row is counted once.",
     anchor: "acknowledged-means-queryable",
   },
   {
     title: "Rate panels in one pass",
-    text: "Running sums and ASOF joins: a 6 h, 2,000-series rate panel went from 3.7 s to 0.58 s.",
+    text: "A 6 h rate panel over 2,000 series: 3.7 s → 0.58 s, by reading each file once.",
     anchor: "panel-cost-grows-with-series-and-steps-not-window-size",
   },
   {
     title: "Maintenance scoped to new data",
-    text: "Checkpoints apply only new flushes; compaction rewrites only hours with new files.",
+    text: "Background work touches only new data: merging files rewrites only the hours that changed.",
     anchor: "maintenance-only-rewrites-what-changed",
   },
   {
@@ -40,7 +41,7 @@ const DIFFERENT: { title: string; text: string; anchor: string; planned?: boolea
   },
   {
     title: "A fleet without a coordinator",
-    text: "Nodes that share a bucket attach each other's published catalogs; any node answers over all their data, with other nodes' rows up to about 2 minutes behind.",
+    text: "Several nodes share one bucket and answer over each other's data, about 2 minutes behind. Nothing else to run.",
     anchor: "nodes-share-a-bucket-not-a-coordinator",
   },
 ];
@@ -49,7 +50,7 @@ const PROOF = [
   { title: "Prometheus-exact", text: "105/105 conformance cases", to: "/docs/deep-dive/evidence/tqs-coverage" },
   { title: "Parquet you own", text: "on local disk or S3", to: "/docs/deep-dive/storage-format" },
   { title: "One binary", text: "UI, API, MCP built in", to: "/docs/deep-dive/architecture" },
-  { title: "Query as data", text: "TQS JSON, validated", to: "/docs/deep-dive/tqs-reference" },
+  { title: "Charts in the chat", text: "Claude and ChatGPT draw the answers", to: MCP_GUIDE },
 ];
 
 function CopyButton({ text }: { text: string }) {
@@ -83,7 +84,7 @@ function Feature(props: { eyebrow: string; title: string; to: string; link: stri
 export default function Home(): ReactNode {
   const { organizationName, projectName, tagline } = useDocusaurusContext().siteConfig;
   const repoUrl = `https://github.com/${organizationName}/${projectName}`;
-  const tryIt = `git clone ${repoUrl} && cd ${projectName} && make demo`;
+  const tryIt = `${INSTALL} && cd ~/.tiny-eye && ./tiny-eye`;
   return (
     <Layout title="Observability in one binary" description={tagline}>
       <main className={styles.page}>
@@ -92,7 +93,7 @@ export default function Home(): ReactNode {
             <h1>Metrics, logs and traces in one binary, stored as Parquet you own.</h1>
             <p className={styles.lead}>
               tiny-eye ingests Prometheus remote-write, OTLP and Loki push, writes sorted ZSTD Parquet to disk or S3, and answers
-              TQS queries whose metric results match Prometheus point for point.
+              queries whose metric results match Prometheus point for point. Ask Claude or ChatGPT, and they draw the answers in the chat.
             </p>
             <div className={styles.buttons}>
               <Link className="button button--primary button--lg" to={QUICKSTART}>
@@ -192,37 +193,31 @@ export default function Home(): ReactNode {
         <Feature
           flip
           eyebrow="AI agents (MCP)"
-          title="Let an agent query your telemetry"
+          title="Ask Claude or ChatGPT, get a chart"
           to={MCP_GUIDE}
           link="Connect an AI agent"
           media={
-            <div className={styles.terminal}>
-              <div className={styles.terminalBar}>
-                <span />
-                <span />
-                <span />
-                <CopyButton text={MCP_ADD} />
-              </div>
-              <pre>
-                <code>
-                  <span className={styles.prompt}>$ </span>
-                  {MCP_ADD}
-                  {"\n\n"}
-                  <span className={styles.comment}># read-only tools the agent gets{"\n"}</span>
-                  {"discover_telemetry_catalog\nvalidate_tqs\nrun_tqs"}
-                </code>
-              </pre>
-            </div>
+            <video
+              className="screenshot"
+              src={useBaseUrl("/claude-connector.mp4")}
+              poster={useBaseUrl("/claude-connector.png")}
+              autoPlay
+              muted
+              loop
+              playsInline
+              aria-label="Claude.ai with the tiny-eye connector: a dashboard, a chart of requests by route, a trace waterfall and error logs drawn in the chat"
+            />
           }
         >
-          <code>tiny-eye mcp</code> is a stdio MCP bridge. The schema is closed, so an invented field is reported back to the agent
-          instead of being ignored.
+          tiny-eye is an MCP server. Agents find your metrics, write and check queries, and read traces and logs; in Claude and ChatGPT
+          the answers come back as charts, tables, waterfalls and whole dashboards (setup: an HTTPS tunnel and a password). For text
+          answers in Claude Code on your machine, one command: <code>{MCP_ADD}</code>
         </Feature>
 
         <section className={styles.cta}>
           <div>
             <h2>Run it on your laptop</h2>
-            <p>Needs Rust, a C/C++ compiler and Node.js 20+. The first build compiles DuckDB; then the web UI is on http://127.0.0.1:7070.</p>
+            <p>Linux or macOS (Apple silicon), nothing else to install. The web UI is then on http://127.0.0.1:7070; the quickstart sends it data.</p>
           </div>
           <div className={styles.ctaCode}>
             <code>{tryIt}</code>

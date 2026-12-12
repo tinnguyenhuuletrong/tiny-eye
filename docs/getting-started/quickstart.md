@@ -7,8 +7,14 @@ sidebar_position: 1
 This page takes you from nothing to a running node with data you sent yourself. You need two
 terminals and about 5 minutes.
 
+```mermaid
+flowchart LR
+  A[1. Install] --> B[2. Run] --> C[3. Send data with curl] --> D[4. Query] --> E[5. Open the UI] --> F[6. Ask an AI]
+```
+
 Prefer a ready-made app with traffic? From a clone, `make demo`, `make demo-app` and
-`make demo-load` run the [demo shop](../examples/demo-shop.md); this is what it looks like:
+`make demo-load` run the [demo shop](../examples/demo-shop.md); this is what it looks like (this
+page gives you three data points, the shop gives you this):
 
 ![Starting tiny-eye and the demo shop, then the web UI: a live dashboard, layout editing, Explore, a trace waterfall and log patterns](../assets/getting-started.gif)
 
@@ -38,7 +44,7 @@ cd ~/.tiny-eye && ./tiny-eye
 Or, with Docker instead of steps 1 and 2:
 
 ```bash
-docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
 The node listens on `127.0.0.1:7070` and keeps its data under `./data` (here
@@ -179,56 +185,29 @@ example `queries[0].fn.op` for an unknown function. A body that is not JSON retu
 at `$` with the line and column of the parse error. To check a document without running it,
 send it to `/api/v1/validate` instead.
 
-## 5. Look at a dashboard through the API
+## 5. Open the web UI
 
-Dashboards are YAML files in `./dashboards` (`/etc/tiny-eye/dashboards` in the container).
-Releases, the image and the repository ship one, `self.yaml`, which monitors tiny-eye itself:
+Open [http://127.0.0.1:7070](http://127.0.0.1:7070) in a browser:
 
-```bash
-curl -s localhost:7070/api/v1/dashboards | jq
-curl -s localhost:7070/api/v1/dashboards/tiny-eye-self | jq '.panels[] | {id: .query.id, title: .query.title, ui}'
-```
+| Page | Try |
+| :--- | :--- |
+| Explore | pick `http_server_requests_total`, function `rate`: the chart of the counter you sent |
+| Traces | the failed `POST /cart` trace, then its waterfall |
+| Logs | the `payment timeout` line, with a link to its trace |
 
-Each panel is a TQS document plus a `ui` block. To run one panel, apply the dashboard's `vars`
-to its query and post it:
 
-```bash
-curl -s localhost:7070/api/v1/dashboards/tiny-eye-self \
-  | jq '.vars as $v | .panels[] | select(.query.id == "hot-bytes") | .query | .vars = ($v + (.vars // {}))' \
-  | curl -s localhost:7070/api/v1/query -d @- | jq '.series'
-```
+## 6. Ask an AI
 
-This dashboard stays empty (this panel shows 0) until something scrapes tiny-eye's own
-`/metrics` endpoint and remote-writes it back: point a Prometheus or Grafana Alloy agent at
-`http://127.0.0.1:7070/metrics` with remote-write to `/api/v1/write` (see
-[Sending data](../examples/sending-data.md)).
-
-## 6. Open the web UI
-
-Open [http://127.0.0.1:7070](http://127.0.0.1:7070) in a browser. It shows
-dashboards (edit their layout and add panels; saving writes the YAML file), Explore (with a
-Builder | TQS switch), traces and logs.
-
-The release binary and the image embed the UI. A binary built with `cargo build` instead of
-`make build` does not, and `/` shows a short page that points to the API.
-
-## 7. Connect Claude Code over MCP
-
-The `tiny-eye mcp` subcommand is a stdio MCP server that forwards to the running node. Register
-it with Claude Code:
+The node is also an MCP server. Register it with Claude Code:
 
 ```bash
-claude mcp add tiny-eye -- ~/.tiny-eye/tiny-eye mcp --url http://127.0.0.1:7070
+claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp
 ```
 
-From a clone, the binary is `$PWD/target/release/tiny-eye`; the ready banner prints the exact
-command for the binary you started.
+Then ask: "Which traces failed in the last 15 minutes, and what do their logs say?" Claude.ai,
+ChatGPT (with charts in the chat) and other clients: [AI agents over MCP](../examples/ai-agents-mcp.md).
 
-Then ask Claude, for example: "Which traces failed in the last 15 minutes, and what do their
-logs say?" Other clients and tokens are covered in
-[AI agents over MCP](../examples/ai-agents-mcp.md).
-
-## 8. Stop
+## 7. Stop
 
 Press Ctrl-C in the first terminal (`docker stop` for the container). tiny-eye flushes buffered
 rows to Parquet and checkpoints them into the catalog before it exits. Your data stays in
@@ -241,3 +220,4 @@ rows to Parquet and checkpoints them into the catalog before it exits. Your data
 - [Sending data](../examples/sending-data.md): point OpenTelemetry SDKs, the Collector,
   Prometheus or Alloy at tiny-eye.
 - [Query cookbook](../examples/query-cookbook.md): TQS recipes with their PromQL equivalents.
+- [Dashboards as code](../examples/dashboards-as-code.md): dashboards are YAML files; the API serves them at `/api/v1/dashboards`.

@@ -21,26 +21,34 @@ struct Node1 {
 }
 
 async fn start() -> Node1 {
+    start_with(None, &mcp_oauth::hash_password("reader passphrase").unwrap()).await
+}
+
+/// A node with its own data, the OAuth store at `store` (default: in its own directory), and
+/// this password hash for `reader`.
+async fn start_with(store: Option<&std::path::Path>, reader: &str) -> Node1 {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let d = dir.path().display();
-    let (reader, admin) = (mcp_oauth::hash_password("reader passphrase").unwrap(), mcp_oauth::hash_password("admin passphrase").unwrap());
+    let store = store.map_or_else(|| dir.path().join("oauth.json"), std::path::Path::to_path_buf);
+    let admin = mcp_oauth::hash_password("admin passphrase").unwrap();
     let yaml = format!(
         "duckdb: {{ extension_dir: {} }}\nstorage: {{ url: {d}/o }}\ncatalog: {{ url: {d}/c.ducklake }}\ningest: {{ wal_dir: {d}/w }}\n\
          fleet: {{ dir: {d}/fleet }}\nmaterialize: {{ path: {d}/mat.duckdb }}\ndashboards: {{ dir: {d}/dash }}\n\
          server: {{ public_url: \"{url}\" }}\n\
-         auth:\n  oauth:\n    store: {d}/oauth.json\n    refresh_token_ttl: 30m\n    accounts:\n\
+         auth:\n  oauth:\n    store: {}\n    refresh_token_ttl: 30m\n    accounts:\n\
          \x20     - {{ name: reader, password_hash: \"{reader}\", scopes: [query] }}\n\
          \x20     - {{ name: boss, password_hash: \"{admin}\", scopes: [admin] }}\n",
         root.join(".tools/duckdb_ext").display(),
+        store.display(),
     );
     let cfg = Config::from_layers(Some(&yaml), &[]).unwrap();
     let node = Node::open(cfg).await.unwrap();
     let state = server::AppState::new(node, vec![]).unwrap();
     tokio::spawn(async move { axum::serve(listener, server::app(state)).await.unwrap() });
-    Node1 { url, store: dir.path().join("oauth.json"), _dir: dir }
+    Node1 { url, store, _dir: dir }
 }
 
 /// A client that shows every status and never follows redirects (the test reads `Location`).
@@ -172,6 +180,46 @@ async fn a_connector_signs_in_and_uses_mcp() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_password_signs_out_the_old_sign_ins() {
+    let hash = mcp_oauth::hash_password("reader passphrase").unwrap();
+    let first = start_with(None, &hash).await;
+    let url = first.url.clone();
+    let (client, refresh1) = tokio::task::spawn_blocking(move || {
+        let client = register(&url, "Test Agent");
+        let q = sign_in(&url, &client, "reader", "reader passphrase");
+        let t = exchange(&url, &client, &q["code"], VERIFIER).json();
+        (client, t["refresh_token"].as_str().unwrap().to_string())
+    })
+    .await
+    .unwrap();
+    // A restart with the same hash keeps the sign-in.
+    let same = start_with(Some(&first.store), &hash).await;
+    let url = same.url.clone();
+    let (c, r) = (client.clone(), refresh1.clone());
+    let refresh2 = tokio::task::spawn_blocking(move || {
+        let r = refresh(&url, &c, &r);
+        assert_eq!(r.status, 200, "same password: still signed in: {}", r.body);
+        r.json()["refresh_token"].as_str().unwrap().to_string()
+    })
+    .await
+    .unwrap();
+    // A restart with a new password ends it.
+    let changed = start_with(Some(&first.store), &mcp_oauth::hash_password("a new passphrase").unwrap()).await;
+    let url = changed.url.clone();
+    tokio::task::spawn_blocking(move || {
+        let r = refresh(&url, &client, &refresh2);
+        assert_eq!(
+            (r.status, r.json()["error_description"].as_str()),
+            (400, Some("the account's password changed; sign in again")),
+            "{}",
+            r.body
+        );
+    })
+    .await
+    .unwrap();
+}
+
 fn flow(url: &str) {
     // 1. Discovery: the 401 on /mcp points at the protected-resource metadata.
     let r = read(agent().post(&format!("{url}/mcp")).header("Content-Type", "application/json").send("{}"));
@@ -195,6 +243,9 @@ fn flow(url: &str) {
     // 2. Registration: public clients, safe redirect URIs only.
     let bad = read(agent().post(&format!("{url}/oauth/register")).send_json(json!({"redirect_uris": ["http://evil.example/cb"]})));
     assert_eq!((bad.status, bad.json()["error"].as_str()), (400, Some("invalid_redirect_uri")));
+    let huge = json!({"client_name": "x".repeat(5000), "redirect_uris": [CALLBACK]});
+    let big = read(agent().post(&format!("{url}/oauth/register")).send_json(huge));
+    assert_eq!((big.status, big.json()["error"].as_str()), (400, Some("invalid_client_metadata")), "anyone may register: a size cap");
     let client = register(url, "Claude <script>alert(1)</script>");
 
     // 3. The login page: names the client (escaped), cannot be framed; a foreign redirect URI

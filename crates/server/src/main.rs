@@ -132,9 +132,10 @@ fn banner(listen: &str, grpc: Option<&str>, public_url: Option<&str>, exe: &str)
          OTLP/HTTP     OTEL_EXPORTER_OTLP_ENDPOINT={url}\n  \
          {grpc}\
          Remote-write  {url}/api/v1/write\n  \
-         Query (TQS)   curl {url}/api/v1/query -d @api/examples/error-logs.json   (from the repository root)\n  \
+         What exists   curl {url}/api/v1/catalog\n  \
          AI agents     claude mcp add --transport http tiny-eye {mcp}/mcp\n  \
-         \x20             claude mcp add tiny-eye -- \"{exe}\" mcp --url {url}   (stdio)\n",
+         \x20             (stdio clients: \"{exe}\" mcp --url {url})\n  \
+         Next steps    https://tinnguyenhuuletrong.github.io/tiny-eye/docs/getting-started/quickstart\n",
         env!("CARGO_PKG_VERSION"),
         mcp = public_url.unwrap_or(&url),
     )

@@ -146,9 +146,11 @@ Nodes that share `storage.url` find each other there and answer queries over all
 | `auth.oauth.accounts` | list | `[]` | People who may sign in from an MCP connector (Claude, ChatGPT). Non-empty turns OAuth on and needs `server.public_url`. |
 | `auth.oauth.accounts[].name` | string | none | Account name typed on the sign-in page. |
 | `auth.oauth.accounts[].password_hash` | Argon2 PHC string | none | From `tiny-eye hash-password`; never the password. |
-| `auth.oauth.accounts[].scopes` | list of `query`, `admin` | none | What a sign-in may grant (`ingest` is never granted). |
+| `auth.oauth.accounts[].scopes` | list of `query`, `admin` | none | What a sign-in may grant. `ingest` is refused at start: give collectors an `auth.tokens` entry. |
 | `auth.oauth.access_token_ttl` | duration | `1h` | Lifetime of an access token. |
 | `auth.oauth.refresh_token_ttl` | duration | `30d` | How long a sign-in lasts. Refresh tokens rotate on every use but do not extend it; then the person signs in again. |
+| `auth.oauth.lockout_failures` | integer ≥ 1 | `5` | Failed sign-ins in a row that lock an account name. |
+| `auth.oauth.lockout` | duration | `15m` | How long the lock lasts. It also keeps the account's owner out: keep account names private. |
 | `auth.oauth.store` | path or `""` | `./data/oauth.json` | Registered clients and refresh tokens (hashed, mode 0600); `""` keeps them in memory, so connectors sign in again after a restart. |
 
 ```yaml

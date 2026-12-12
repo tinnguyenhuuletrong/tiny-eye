@@ -247,6 +247,9 @@ pub struct OAuth {
     pub accounts: Vec<OAuthAccount>,
     pub access_token_ttl: Dur,
     pub refresh_token_ttl: Dur,
+    /// Failed sign-ins in a row that lock an account name, for `lockout`.
+    pub lockout_failures: u32,
+    pub lockout: Dur,
     /// File for registered clients and refresh tokens (hashed); empty = in memory only.
     pub store: String,
 }
@@ -571,6 +574,17 @@ impl Config {
         if !self.auth.oauth.accounts.is_empty() && url.is_empty() {
             bail!("auth.oauth.accounts needs server.public_url: the https:// address clients reach this node at (the OAuth issuer)");
         }
+        for a in &self.auth.oauth.accounts {
+            if a.scopes.contains(&Scope::Ingest) || a.scopes.is_empty() {
+                bail!(
+                    "auth.oauth.accounts {:?}: scopes are query and/or admin (sign-ins never ingest; give collectors an auth.tokens entry)",
+                    a.name
+                );
+            }
+        }
+        if self.auth.oauth.lockout_failures == 0 {
+            bail!("auth.oauth.lockout_failures must be at least 1");
+        }
         Ok(())
     }
 
@@ -825,6 +839,24 @@ mod tests {
         assert!(c.warnings().iter().any(|w| w.contains("materialize.settle (2m)")), "{:?}", c.warnings());
         let alone = Config::from_layers(Some("materialize: { settle: 2m }\nfleet: { refresh_interval: 0s }\n"), &[]).expect("valid");
         assert!(alone.warnings().is_empty(), "no other node is read");
+    }
+
+    #[test]
+    fn oauth_accounts_never_ingest() {
+        let with = |scopes: &str| {
+            Config::from_layers(
+                Some(&format!(
+                    "server: {{ public_url: \"https://te.example.com\" }}\nauth:\n  oauth:\n    accounts:\n      - {{ name: me, password_hash: x, scopes: {scopes} }}\n"
+                )),
+                &[],
+            )
+        };
+        assert!(with("[query, admin]").is_ok());
+        let e = with("[ingest]").err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("sign-ins never ingest"), "{e}");
+        assert!(with("[]").is_err(), "an account that may do nothing is a mistake");
+        let zero = "server: { public_url: \"https://te.example.com\" }\nauth: { oauth: { lockout_failures: 0 } }\n";
+        assert!(Config::from_layers(Some(zero), &[]).is_err());
     }
 
     #[test]

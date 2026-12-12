@@ -100,7 +100,9 @@ auth:
     accounts: []
     #  - { name: me, password_hash: "$argon2id$v=19$...", scopes: [query] }   # add admin for save_panel
     access_token_ttl: 1h
-    refresh_token_ttl: 30d
+    refresh_token_ttl: 30d      # how long a sign-in lasts; refreshing does not extend it
+    lockout_failures: 5         # failed sign-ins in a row that lock an account name...
+    lockout: 15m                # ...for this long (also keeps its owner out: keep account names private)
     store: ./data/oauth.json    # registered clients and refresh tokens (hashed); "" = memory only
 
 dashboards:

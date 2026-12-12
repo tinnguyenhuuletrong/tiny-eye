@@ -17,8 +17,8 @@ const sidebars: SidebarsConfig = {
   docs: [
     group("Get started", "get-started", "Run tiny-eye on your machine, send it data, query it, and learn the few concepts behind it.", [
       doc("intro", "What is tiny-eye"),
-      doc("getting-started/why-tiny-eye", "What makes it different"),
       doc("getting-started/quickstart", "Quickstart"),
+      doc("getting-started/why-tiny-eye", "What makes it different"),
       doc("getting-started/installation", "Install and configure"),
       doc("getting-started/concepts", "Core concepts"),
     ]),
@@ -28,10 +28,10 @@ const sidebars: SidebarsConfig = {
       "Worked examples: a demo shop end to end, TQS recipes, sending data from common agents, AI agents over MCP, dashboards as code, and several nodes as a fleet.",
       [
         doc("examples/demo-shop", "Run the demo shop"),
+        doc("examples/ai-agents-mcp", "Connect an AI agent"),
         doc("examples/sending-data", "Send data"),
         doc("examples/query-cookbook", "Write queries (cookbook)"),
         doc("examples/dashboards-as-code", "Build dashboards as code"),
-        doc("examples/ai-agents-mcp", "Connect an AI agent"),
         doc("examples/assistant-machine", "Let an assistant run your machine"),
         doc("examples/run-a-fleet", "Run a fleet"),
       ],

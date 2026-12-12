@@ -122,9 +122,10 @@ The same `tiny-eye` binary has a few subcommands:
 
 | Command | What it does |
 | --- | --- |
-| `tiny-eye [--config file.yaml]` | Runs a node (`--role all`): ingest, coordinator and query in one process. |
+| `tiny-eye [--config file.yaml]` | Runs a node (`--role all`): ingest, storage maintenance and queries in one process, and the MCP server at `/mcp`. |
 | `tiny-eye mcp --url http://127.0.0.1:7070 [--token-env VAR]` | Runs the MCP stdio bridge for AI agents against a running node. |
 | `tiny-eye config [--config file.yaml]` | Prints the effective configuration, secrets redacted. |
+| `tiny-eye hash-password` | Asks for a password twice and prints its Argon2id hash, for an [OAuth account](../examples/ai-agents-mcp.md#claude-and-chatgpt-connectors). |
 | `tiny-eye schemas [--root .]` | Regenerates editor and agent grammars (`make schemas`). |
 | `tiny-eye --help`, `tiny-eye --version` | Prints this list, or the version. An unknown flag or command is an error that points here. |
 
