@@ -18,14 +18,8 @@ flowchart LR
   U[dashboards, curl + TQS, MCP agents] --> T
 ```
 
-Both services are one TypeScript file, `examples/demo/app/server.ts`, on Bun (`Bun.serve`) with the
-OpenTelemetry JS SDK. Bun's HTTP server does not go through `node:http`, so nothing is
-auto-instrumented: the file emits its own server and client spans, propagates the trace context
-between the two services, and records the `http.server.request.duration` metric. The two services use the two OTLP
-transports: `shop-api` exports over gRPC (port 4317) and `payments` over HTTP protobuf (port
-7070), so one checkout trace joins spans that arrived both ways. If you set
-`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`) before
-`make demo-app`, both services use your settings, over one transport. The shop has realistic trouble built in:
+Two Bun services send OpenTelemetry: `shop-api` over gRPC (:4317) and `payments` over HTTP
+(:7070), and one checkout trace joins both. The shop has realistic trouble built in:
 
 - search is sometimes slow;
 - about 6 % of card authorizations hit a 1.5 to 2.7 s provider stall, and half of those time out,
@@ -54,6 +48,15 @@ make demo-load             # terminal 3: k6 for 3 minutes
 ```
 
 For a longer run, use `DURATION=10m make demo-load`.
+
+:::tip[Already installed tiny-eye? Skip the Rust build]
+Run the installed binary with the demo config instead of `make demo`; then only Bun (and Docker
+for the load) is needed:
+
+```bash
+TINY_EYE__DUCKDB__EXTENSION_DIR=~/.tiny-eye/duckdb_ext ~/.tiny-eye/tiny-eye --config examples/demo/tiny-eye.yaml
+```
+:::
 
 To check that both transports deliver, run `./examples/demo/check-transports.sh` while traffic
 flows. It counts each service's spans, log lines and request-counter value over the last 10
@@ -218,6 +221,17 @@ To see the answers drawn as charts in Claude.ai or ChatGPT, and for other client
 
 The demo exercises the OTLP path only; remote-write is covered by `make e2e`. See
 [Sending data](sending-data.md).
+
+## How the app is instrumented
+
+Both services are one TypeScript file, `examples/demo/app/server.ts`, on Bun (`Bun.serve`) with the
+OpenTelemetry JS SDK. Bun's HTTP server does not go through `node:http`, so nothing is
+auto-instrumented: the file emits its own server and client spans, propagates the trace context
+between the two services, and records the `http.server.request.duration` metric. The two services use the two OTLP
+transports: `shop-api` exports over gRPC (port 4317) and `payments` over HTTP protobuf (port
+7070), so one checkout trace joins spans that arrived both ways. If you set
+`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`) before
+`make demo-app`, both services use your settings, over one transport.
 
 ## Troubleshooting
 

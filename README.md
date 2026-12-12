@@ -42,9 +42,9 @@ The UI starts empty. Next:
 | I want to… | Do this |
 | :--- | :--- |
 | see it with data in 5 minutes | the [quickstart](docs/getting-started/quickstart.md): send a metric, a trace and a log with `curl`, then query them |
-| see a real app | the [demo shop](docs/examples/demo-shop.md): `make demo`, `make demo-app`, `make demo-load` from a clone |
-| send my app's telemetry | point any OpenTelemetry SDK at it: `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:7070` ([more](docs/examples/sending-data.md)) |
-| ask an AI about it | `claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp`, see below |
+| see a real app | the [demo shop](docs/examples/demo-shop.md) from a clone: `make demo`, `make demo-app`, `make demo-load` (needs Bun; Docker for the load) |
+| send my app's telemetry | point any OpenTelemetry SDK at it: `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:7070 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, or gRPC on `:4317` ([more](docs/examples/sending-data.md)) |
+| ask an AI about it | see [Ask an AI](#ask-an-ai) below |
 
 ## Ask an AI
 
@@ -53,12 +53,12 @@ answers in the chat: charts, tables, trace waterfalls, whole dashboards.
 
 <img src="docs/assets/claude-connector.gif" alt="Claude.ai with the tiny-eye connector: it shows the shop dashboard, charts requests by route, finds the slowest failed checkout and draws its trace waterfall, then lists error logs" width="100%">
 
-```bash
-claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp    # Claude Code, on your machine
-```
+| Where | Setup | You get |
+| :--- | :--- | :--- |
+| Claude Code, on this machine | `claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp` | text answers |
+| Claude.ai, ChatGPT | an HTTPS tunnel and a password, about 5 minutes ([guide](docs/examples/ai-agents-mcp.md#claude-and-chatgpt-connectors)) | charts, as above |
 
-Then ask "which route has the worst p99 right now, and why?". For Claude.ai and ChatGPT
-connectors (sign-in with an account from your config): [AI agents over MCP](docs/examples/ai-agents-mcp.md).
+Then ask "which route has the worst p99 right now, and why?".
 
 **Let an assistant run your machine.** In [`examples/machine`](examples/machine), an assistant
 ([tiny-assistant](https://github.com/tinnguyenhuuletrong/tiny-assistant) or Claude Code) starts a

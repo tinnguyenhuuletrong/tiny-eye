@@ -13,7 +13,8 @@ flowchart LR
 ```
 
 Prefer a ready-made app with traffic? From a clone, `make demo`, `make demo-app` and
-`make demo-load` run the [demo shop](../examples/demo-shop.md); this is what it looks like:
+`make demo-load` run the [demo shop](../examples/demo-shop.md); this is what it looks like (this
+page gives you three data points, the shop gives you this):
 
 ![Starting tiny-eye and the demo shop, then the web UI: a live dashboard, layout editing, Explore, a trace waterfall and log patterns](../assets/getting-started.gif)
 
@@ -193,10 +194,7 @@ Open [http://127.0.0.1:7070](http://127.0.0.1:7070) in a browser:
 | Explore | pick `http_server_requests_total`, function `rate`: the chart of the counter you sent |
 | Traces | the failed `POST /cart` trace, then its waterfall |
 | Logs | the `payment timeout` line, with a link to its trace |
-| Dashboards | `tiny-eye-self`, the node watching itself (empty until something scrapes its `/metrics`) |
 
-The release binary and the image embed the UI. A binary built with `cargo build` instead of
-`make build` does not, and `/` shows a short page that points to the API.
 
 ## 6. Ask an AI
 

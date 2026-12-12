@@ -15,7 +15,7 @@ draws the answers in the chat.
 | Client | Setup | Sign-in | Charts in the chat |
 | :--- | :--- | :--- | :--- |
 | **Claude Code** (terminal) | [one command](#claude-code) | none on your machine | no, text answers |
-| **Cursor, Claude Desktop, others** | [a JSON snippet](#cursor-claude-desktop-and-other-clients) | none on your machine | where the client supports MCP Apps |
+| **Cursor, Claude Desktop, others** | [a JSON snippet](#cursor-claude-desktop-and-other-clients) (Claude Desktop: the stdio one) | none on your machine | where the client supports MCP Apps |
 | **Claude.ai, ChatGPT** (web, desktop, mobile) | [4 steps](#claude-and-chatgpt-connectors): HTTPS, password, config, add | your account, in the browser | yes |
 
 ```mermaid
@@ -37,13 +37,15 @@ Check it with `claude mcp list`, then ask a question. If the node has static tok
 
 ## Cursor, Claude Desktop and other clients
 
-Clients that speak streamable HTTP take the URL:
+Clients that speak streamable HTTP, such as Cursor, take the URL:
 
 ```json
 { "mcpServers": { "tiny-eye": { "url": "http://127.0.0.1:7070/mcp" } } }
 ```
 
-Clients that only start a command use the stdio bridge, with an absolute path to the binary:
+Clients that only start a command, such as Claude Desktop's config file, use the stdio bridge,
+with an absolute path to the binary (Claude Desktop can also add tiny-eye as a
+[connector](#claude-and-chatgpt-connectors), with charts):
 
 ```json
 {
@@ -86,7 +88,8 @@ To try it from a laptop, a tunnel prints an HTTPS URL:
 cloudflared tunnel --url http://127.0.0.1:7070    # prints https://<random>.trycloudflare.com
 ```
 
-A quick tunnel gets a new URL every time it starts; put the current one in step 3.
+A quick tunnel gets a new URL every time it starts: pass it when you start the node (step 3),
+there is no need to edit the file.
 
 **2. Hash a password** (at least 12 characters). The config stores only a salted Argon2id hash:
 
@@ -98,7 +101,7 @@ docker run --rm -it ghcr.io/tinnguyenhuuletrong/tiny-eye hash-password   # with 
 # $argon2id$v=19$m=19456,t=2,p=1$MRMK0p2tN8s1lRY87vZRPQ$o2He3NN7…
 ```
 
-**3. Configure the node** (`tiny-eye.yaml`, started with `./tiny-eye --config tiny-eye.yaml`):
+**3. Configure and start the node.** Put this in `tiny-eye.yaml`:
 
 ```yaml
 server:
@@ -114,9 +117,19 @@ auth:
     - { token_env: TINY_EYE_ADMIN_TOKEN, scopes: [admin] }     # paste into the web UI's token prompt
 ```
 
+Then create the two tokens and start it:
+
+```bash
+export TINY_EYE_INGEST_TOKEN=$(openssl rand -hex 24) TINY_EYE_ADMIN_TOKEN=$(openssl rand -hex 24)
+./tiny-eye --config tiny-eye.yaml
+# with a quick tunnel, its current URL instead of the one in the file:
+TINY_EYE__SERVER__PUBLIC_URL=https://<random>.trycloudflare.com ./tiny-eye --config tiny-eye.yaml
+```
+
 :::warning[Accounts turn auth on]
-With an account in the config, every API call needs a token: the web UI asks for one, and your
-collectors need the ingest token. Set both variables before starting the node. Connectors never
+With an account in the config, every API call needs a token: the web UI asks for one (paste
+`$TINY_EYE_ADMIN_TOKEN`), and collectors send the ingest token
+(`OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $TINY_EYE_INGEST_TOKEN"`). Connectors never
 get `ingest`.
 :::
 
@@ -175,7 +188,17 @@ sign in again within the hour. Details: [Security](../deep-dive/security.md).
 
 ## Try these prompts
 
-With the [demo shop](demo-shop.md) running for a few minutes:
+With the [demo shop](demo-shop.md) running for a few minutes. To reproduce the recording at the
+top (Claude.ai plus the demo shop), from a clone, in the shell where you exported the tokens:
+
+```bash
+make build && cp examples/demo/tiny-eye.yaml my-demo.yaml   # then append the server: and auth: blocks of step 3
+TINY_EYE__SERVER__PUBLIC_URL=https://<random>.trycloudflare.com ./target/release/tiny-eye --config my-demo.yaml
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $TINY_EYE_INGEST_TOKEN" make demo-app   # another terminal
+make demo-load                                                                            # a third
+```
+
+Then ask:
 
 - "Show me the shop dashboard."
 - "Which route of shop-api has the worst p99 latency right now, and why?"

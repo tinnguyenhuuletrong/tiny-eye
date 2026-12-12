@@ -21,17 +21,17 @@ const DIFFERENT: { title: string; text: string; anchor: string; planned?: boolea
   },
   {
     title: "Queryable once acknowledged",
-    text: "On the node that received them, rows are queryable at once: queries read the lake and the in-memory hot tail together, each row counted once.",
+    text: "A row can be queried the moment the node accepts it, before it is written to a file. Each row is counted once.",
     anchor: "acknowledged-means-queryable",
   },
   {
     title: "Rate panels in one pass",
-    text: "Running sums and ASOF joins: a 6 h, 2,000-series rate panel went from 3.7 s to 0.58 s.",
+    text: "A 6 h rate panel over 2,000 series: 3.7 s → 0.58 s, by reading each file once.",
     anchor: "panel-cost-grows-with-series-and-steps-not-window-size",
   },
   {
     title: "Maintenance scoped to new data",
-    text: "Checkpoints apply only new flushes; compaction rewrites only hours with new files.",
+    text: "Background work touches only new data: merging files rewrites only the hours that changed.",
     anchor: "maintenance-only-rewrites-what-changed",
   },
   {
@@ -41,7 +41,7 @@ const DIFFERENT: { title: string; text: string; anchor: string; planned?: boolea
   },
   {
     title: "A fleet without a coordinator",
-    text: "Nodes that share a bucket attach each other's published catalogs; any node answers over all their data, with other nodes' rows up to about 2 minutes behind.",
+    text: "Several nodes share one bucket and answer over each other's data, about 2 minutes behind. Nothing else to run.",
     anchor: "nodes-share-a-bucket-not-a-coordinator",
   },
 ];
@@ -210,8 +210,8 @@ export default function Home(): ReactNode {
           }
         >
           tiny-eye is an MCP server. Agents find your metrics, write and check queries, and read traces and logs; in Claude and ChatGPT
-          the answers come back as charts, tables, waterfalls and whole dashboards. On your machine it is one command:{" "}
-          <code>{MCP_ADD}</code>
+          the answers come back as charts, tables, waterfalls and whole dashboards (setup: an HTTPS tunnel and a password). For text
+          answers in Claude Code on your machine, one command: <code>{MCP_ADD}</code>
         </Feature>
 
         <section className={styles.cta}>
