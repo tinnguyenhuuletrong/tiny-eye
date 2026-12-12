@@ -17,7 +17,7 @@ openapi: 3.1.0
 # The served copy is available at GET /openapi.yaml.
 info:
   title: tiny-eye
-  version: 0.1.0
+  version: 0.1.0-beta.1
   description: |
     Blob-first observability engine: metrics, logs and traces stored as Parquet in object
     storage, tracked by DuckLake, queried with TQS 3 (a closed JSON query schema).
