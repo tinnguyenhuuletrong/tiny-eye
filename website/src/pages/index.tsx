@@ -15,6 +15,11 @@ const WHY = "/docs/getting-started/why-tiny-eye";
 // "What makes it different": built items only, plus planned ones labelled as such (see the docs page).
 const DIFFERENT: { title: string; text: string; anchor: string; planned?: boolean }[] = [
   {
+    title: "Charts in Claude and ChatGPT",
+    text: "Add it as a connector, sign in once, and the answers come back as charts, waterfalls and dashboards.",
+    anchor: "ask-claude-or-chatgpt-get-a-chart",
+  },
+  {
     title: "Files that outlive the engine",
     text: "Plain Parquet and a DuckLake catalog in your bucket. Any Parquet reader opens them.",
     anchor: "your-telemetry-is-open-parquet-you-own",
