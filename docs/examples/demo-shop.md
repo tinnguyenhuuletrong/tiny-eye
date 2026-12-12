@@ -36,7 +36,7 @@ From a clone of the repository:
 | Tool | Needed for |
 | :--- | :--- |
 | Rust ([rustup](https://rustup.rs)) and a C/C++ compiler | building tiny-eye (the first build compiles DuckDB: several minutes) |
-| Node.js 20+ | building the web UI |
+| Node.js 26 (LTS) | building the web UI |
 | [Bun](https://bun.sh) 1.x | the shop app |
 | Docker | the k6 load only |
 | `jq` | the helper scripts only |

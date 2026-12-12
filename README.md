@@ -133,7 +133,7 @@ reports; each new report opens with a run block (date, commit, machine, link to 
 <summary>Build, test and the repository layout</summary>
 
 From a clone, with Rust ([rustup](https://rustup.rs) installs the pinned version), a C/C++
-compiler and Node.js 20+:
+compiler and Node.js 26 (LTS):
 
 ```bash
 make run       # build the UI and the binary, serve 127.0.0.1:7070 with config/dev.yaml

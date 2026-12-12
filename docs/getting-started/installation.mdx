@@ -124,7 +124,7 @@ Needed to work on tiny-eye, or on a platform without a prebuilt binary.
 | Rust, via [rustup](https://rustup.rs) | Builds the binary. `rust-toolchain.toml` pins the exact version, and `rustup install` (no arguments, run inside the repo) installs it. |
 | A C/C++ compiler | The `duckdb` crate compiles DuckDB from source. The first build takes several minutes. |
 | `curl`, `tar`, `gunzip` | `make ext` and `make tools` download pinned binaries. |
-| Node.js 20+ and npm | Builds the web UI, which `make build` and `make run` embed. Also needed for the docs site. The examples (demo shop, machine agent) need [Bun](https://bun.sh) 1.x instead. Not needed if you build with `cargo` directly. |
+| Node.js 26 (LTS) and npm; `nvm use` picks it from `.nvmrc` | Builds the web UI, which `make build` and `make run` embed. Also needed for the docs site. The examples (demo shop, machine agent) need [Bun](https://bun.sh) 1.x instead. Not needed if you build with `cargo` directly. |
 | Docker (optional) | Only for the container image (`make docker`), MinIO for the S3 benchmarks (`make s3-up`) and the demo load test (`make demo-load`). |
 
 <Tabs groupId="source" queryString>

@@ -32,7 +32,7 @@ jobs:
           path: .tools # pinned Prometheus + DuckDB extensions; versions live in the Makefile
           key: tools-${{ runner.os }}-${{ hashFiles('Makefile') }}
       - uses: actions/setup-node@v7
-        with: { node-version: 20, cache: npm, cache-dependency-path: ui/package-lock.json }
+        with: { node-version-file: .nvmrc, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: oven-sh/setup-bun@v2
       - uses: actions/cache@v6
         with:
@@ -51,5 +51,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
-        with: { node-version: 20, cache: npm, cache-dependency-path: website/package-lock.json }
+        with: { node-version-file: .nvmrc, cache: npm, cache-dependency-path: website/package-lock.json }
       - run: make docs

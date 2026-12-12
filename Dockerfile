@@ -10,7 +10,8 @@
 # so arm64 is not compiled under emulation).
 ARG BINARY=source
 
-FROM node:22-bookworm-slim AS ui
+# Node: the major version in .nvmrc (the current LTS).
+FROM node:26-bookworm-slim AS ui
 WORKDIR /src
 COPY api ./api
 COPY ui/package.json ui/package-lock.json ./ui/
