@@ -1,16 +1,16 @@
 # syntax=docker/dockerfile:1
 # tiny-eye: one binary with the web UI embedded, plus the pinned DuckDB extensions it loads.
 #   docker build -t tiny-eye .
-#   docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data tiny-eye
-# Configuration: TINY_EYE__SECTION__KEY environment variables (see config/default.yaml), or mount
-# a file and pass `--config /path/file.yaml`.
+#   docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data tiny-eye
+# The /data volume is the config folder: tiny-eye.yaml (written on the first start, edit it in
+# place or with TINY_EYE__SECTION__KEY variables), dashboards/, data/, and their git history.
 #
 # BINARY=source (default) compiles tiny-eye here. BINARY=dist takes the binary and extensions from
 # release tarballs unpacked in release-bin/ (the release workflow: they are built natively there,
 # so arm64 is not compiled under emulation).
 ARG BINARY=source
 
-FROM node:20-bookworm-slim AS ui
+FROM node:22-bookworm-slim AS ui
 WORKDIR /src
 COPY api ./api
 COPY ui/package.json ui/package-lock.json ./ui/
@@ -59,22 +59,19 @@ COPY release-bin/tiny-eye-linux-${TARGETARCH}/duckdb_ext /out/duckdb_ext
 FROM from-${BINARY} AS bin
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --home /data tinyeye && mkdir -p /data /etc/tiny-eye && chown tinyeye /data
+# git: the config folder's history (every saved change is a commit).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home --home-dir /home/tinyeye tinyeye && mkdir -p /data && chown tinyeye /data
 COPY --from=bin /out/tiny-eye /usr/local/bin/tiny-eye
-COPY --from=bin /out/duckdb_ext /opt/tiny-eye/duckdb_ext
-COPY --chown=tinyeye dashboards /etc/tiny-eye/dashboards
-ENV TINY_EYE__SERVER__LISTEN=0.0.0.0:7070 \
-    TINY_EYE__DUCKDB__EXTENSION_DIR=/opt/tiny-eye/duckdb_ext \
-    TINY_EYE__STORAGE__URL=/data/objects \
-    TINY_EYE__CATALOG__URL=/data/catalog.ducklake \
-    TINY_EYE__INGEST__WAL_DIR=/data/wal \
-    TINY_EYE__MATERIALIZE__PATH=/data/materialized.duckdb \
-    TINY_EYE__FLEET__DIR=/data/fleet \
-    TINY_EYE__DASHBOARDS__DIR=/etc/tiny-eye/dashboards
+COPY --from=bin /out/duckdb_ext /usr/local/bin/duckdb_ext
+# The extensions sit next to the binary, where the default finds them. Listening on every
+# interface is the one choice the image makes; the rest is in /data/tiny-eye.yaml, which the
+# first start writes (dashboards/ beside it, data/ under it), like a Postgres data directory.
+ENV TINY_EYE__SERVER__LISTEN=0.0.0.0:7070
 USER tinyeye
 WORKDIR /data
 VOLUME /data
 # 7070: HTTP (API, web UI, OTLP/HTTP, remote-write, Loki); 4317: OTLP/gRPC (server.otlp_grpc_listen)
 EXPOSE 7070 4317
 ENTRYPOINT ["tiny-eye"]
+CMD ["--config", "/data/tiny-eye.yaml"]

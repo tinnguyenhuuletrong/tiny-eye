@@ -86,7 +86,6 @@ for n in eu:7071 us:7072; do
   cat > $dir/$region.yaml <<EOF
 node: { id: $region-1, region: $region }
 server: { listen: 127.0.0.1:$port, otlp_grpc_listen: ":1$port" }   # OTLP/gRPC on 17071 / 17072
-duckdb: { extension_dir: .tools/duckdb_ext }
 storage: { url: $dir/objects }            # shared by both nodes; an absolute path
 catalog: { url: $dir/$region/catalog.ducklake }
 ingest: { wal_dir: $dir/$region/wal, flush_interval: 5s }

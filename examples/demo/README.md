@@ -7,7 +7,7 @@ over MCP.
 ```
 k6 ──HTTP──► shop-api :3000 ──HTTP──► payments :3001        (Bun + OpenTelemetry JS SDK)
                  │ OTLP/gRPC :4317         │ OTLP/HTTP protobuf :7070
-                 └─────────────────────────┴──► tiny-eye ──► ./data/demo (Parquet + DuckLake)
+                 └─────────────────────────┴──► tiny-eye ──► examples/demo/data (Parquet + DuckLake)
                                                     ▲
                      dashboards (YAML) · curl/TQS · MCP (Claude Code, Claude Desktop, …)
 ```

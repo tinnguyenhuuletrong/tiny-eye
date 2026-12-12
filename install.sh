@@ -13,9 +13,8 @@
 #   (TINY_EYE_DOWNLOAD_URL replaces the release URL, e.g. for a mirror: files are read from <url>/<file>)
 #
 # Downloads tiny-eye-<os>-<arch>.tar.gz and SHA256SUMS from the release, checks the checksum, then
-# writes <dir>/tiny-eye, <dir>/duckdb_ext/, LICENSE and README.md, and <dir>/dashboards/ only when
-# it does not exist yet (dashboards are yours to edit). Nothing else in <dir> is touched, so a
-# ./data directory next to it survives an upgrade.
+# writes <dir>/tiny-eye, <dir>/duckdb_ext/, LICENSE and README.md. Nothing else in <dir> is touched:
+# the config, dashboards and data the node keeps in ~/.tiny-eye survive an upgrade.
 #
 # Everything is inside main(), which runs on the last line: a download cut short runs nothing.
 
@@ -151,7 +150,7 @@ main() {
     die "the binary does not start on this system (Linux needs glibc 2.35 or newer); nothing was changed; use the container image instead"
 
   # Files are written into <dir> itself: never into a directory that holds something else.
-  if [ -d "$dir" ] && [ ! -f "$dir/tiny-eye" ] && [ -n "$(ls -A "$dir")" ]; then
+  if [ -d "$dir" ] && [ ! -f "$dir/tiny-eye" ] && [ ! -f "$dir/tiny-eye.yaml" ] && [ -n "$(ls -A "$dir")" ]; then
     die "$dir is not empty and holds no tiny-eye install; pick a new or empty --dir"
   fi
   mkdir -p "$dir" || die "cannot create $dir"
@@ -166,16 +165,14 @@ main() {
   rm -rf "$dir/duckdb_ext"
   mv "$dir/duckdb_ext.new" "$dir/duckdb_ext"
   cp "$src/LICENSE" "$src/README.md" "$dir/"
-  if [ ! -e "$dir/dashboards" ]; then
-    cp -R "$src/dashboards" "$dir/dashboards"
-  fi
 
   say ""
   say "installed $installed into $dir"
   say ""
-  say "start it (data goes to ./data under the directory you start it from):"
-  say "  cd $dir && ./tiny-eye"
-  say "then open http://127.0.0.1:7070"
+  say "start it:"
+  say "  $dir/tiny-eye"
+  say "then open http://127.0.0.1:7070. Config, dashboards and data live in ~/.tiny-eye"
+  say "(a git repository: every change is a commit); --config <file> picks another folder."
   case ":${PATH:-}:" in
     *":$dir:"*) ;;
     *) say "" && say "to run it from anywhere, add $dir to your PATH or link it: ln -s $dir/tiny-eye ~/.local/bin/" ;;

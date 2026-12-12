@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/schema/generated/config.schema.json
+# tiny-eye config, written on the first start. Set only what differs from the defaults:
+# `tiny-eye config` prints every key with its value, and the reference lists them all:
+# https://tinnguyenhuuletrong.github.io/tiny-eye/docs/deep-dive/configuration
+#
+# Paths are relative to this file's folder. This folder is a git repository: every change
+# to this file and to dashboards/ becomes a commit.
+#
+# For example:
+# server:
+#   listen: 0.0.0.0:7070       # reachable from other machines (turn auth on first)
+# coordinator:
+#   retention: 30d

@@ -124,6 +124,32 @@ fn read_password() -> Result<String> {
     Ok(pw)
 }
 
+/// `--config <file>`, else `~/.tiny-eye/tiny-eye.yaml`.
+fn config_file(flag: Option<std::path::PathBuf>) -> Result<std::path::PathBuf> {
+    let file = flag.map_or_else(engine::config::default_file, Ok)?;
+    Ok(std::path::absolute(&file).unwrap_or(file))
+}
+
+/// The config folder's repository, with whatever changed since the last start committed.
+fn open_repo(file: &std::path::Path, cfg: &Config, first: bool) -> Option<server::folder::Repo> {
+    let dir = engine::config::folder_of(file);
+    let name = |p: &std::path::Path| p.strip_prefix(&dir).ok().map(|r| r.display().to_string());
+    let dashboards = std::path::PathBuf::from(&cfg.dashboards.dir);
+    let keep: Vec<String> = [name(file), name(&dashboards)].into_iter().flatten().collect();
+    let repo = match server::folder::Repo::open(&dir, &keep.iter().map(String::as_str).collect::<Vec<_>>()) {
+        server::folder::Opened::Repo(r) => r,
+        server::folder::Opened::Off(why) => {
+            tracing::info!("{why}");
+            return None;
+        }
+    };
+    let message = if first || !repo.has_history() { "first start of tiny-eye" } else { "changes made outside tiny-eye" };
+    if let Err(e) = repo.commit(&[file, &dashboards], message) {
+        tracing::warn!("committing the config folder failed: {e:#}");
+    }
+    Some(repo)
+}
+
 /// What to do next, printed once the node is listening. `exe` is this binary, so the MCP line
 /// can be pasted from any directory.
 fn banner(listen: &str, grpc: Option<&str>, public_url: Option<&str>, exe: &str) -> String {
@@ -178,7 +204,15 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Config { config } => {
-            println!("{}", Config::load(config.as_deref())?.redacted_yaml());
+            let file = config_file(config)?;
+            let cfg = match file.exists() {
+                true => Config::load(&file)?,
+                false => {
+                    eprintln!("# no {} yet (the first start writes it): the defaults", file.display());
+                    Config::load_text(None, &file)?
+                }
+            };
+            println!("{}", cfg.redacted_yaml());
             return Ok(());
         }
         Cmd::Update { to } => {
@@ -189,8 +223,12 @@ async fn main() -> Result<()> {
         }
         Cmd::Run { config } => config,
     };
-    let cfg = Config::load(config_path.as_deref())?;
+    let default = config_path.is_none();
+    let file = config_file(config_path)?;
+    let first = server::folder::first_start(&file, default, || Ok(Config::load_text(None, &file)?.dashboards.dir.into()))?;
+    let cfg = Config::load(&file)?;
     tracing::debug!("effective config (tiny-eye config prints it):\n{}", cfg.redacted_yaml());
+    let repo = open_repo(&file, &cfg, first);
     let dashboards = engine::dashboards::load(&cfg.dashboards.dir)?;
     let listen = cfg.server.listen.clone();
     // Bind first: a second node on a taken port stops here, before it opens (or moves aside) any
@@ -219,11 +257,14 @@ async fn main() -> Result<()> {
     let node = Node::open(cfg).await?;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let bg = tokio::spawn(node.clone().run_background(stop_rx));
-    let state = server::AppState::new(node.clone(), dashboards)?;
+    let mut state = server::AppState::new(node.clone(), dashboards)?;
+    state.repo = repo.map(std::sync::Arc::new);
     tracing::info!(%listen, "serving");
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "tiny-eye".into());
     let public_url = Some(state.node.cfg.server.public_url.clone()).filter(|u| !u.is_empty());
     eprintln!("{}", banner(&listen, grpc_listen.as_deref(), public_url.as_deref(), &exe));
+    let history = if state.repo.is_some() { "every change is a git commit" } else { "no git history" };
+    eprintln!("  Config        {} ({history})\n", file.display());
     if state.oauth.is_some() {
         eprintln!("  OAuth         sign-in for remote MCP clients at {}/mcp\n", public_url.as_deref().unwrap_or_default());
     }

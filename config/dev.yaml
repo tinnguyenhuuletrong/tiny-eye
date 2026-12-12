@@ -1,9 +1,10 @@
 # yaml-language-server: $schema=../schema/generated/config.schema.json
-# Local development: everything on disk under ./data, fast flushes so changes show up quickly.
-duckdb:
-  extension_dir: .tools/duckdb_ext
+# Local development (`make run`): fast flushes so changes show up quickly. Paths are relative
+# to this file: data under config/data, the repository's dashboards.
 ingest:
   flush_interval: 10s
 coordinator:
   checkpoint_interval: 2s
   hot_grace: 5s
+dashboards:
+  dir: ../dashboards

@@ -1,6 +1,7 @@
 //! tiny-eye HTTP server. Routes, auth scopes, response types and MCP tools are generated from
 //! `api/openapi.yaml` (see build.rs); this crate holds the handlers and the protocol decoders.
 
+pub mod folder;
 pub mod grpc;
 pub mod handlers;
 pub mod mcp;
@@ -34,6 +35,8 @@ pub struct AppState {
     pub tokens: Arc<HashMap<String, Vec<Scope>>>,
     /// OAuth 2.1 sign-in for remote MCP clients (`auth.oauth.accounts`); `None` = off.
     pub oauth: Option<Arc<mcp_oauth::OAuth<mcp_oauth::Accounts>>>,
+    /// The config folder's git repository: saves are committed to it; `None` = no history.
+    pub repo: Option<Arc<folder::Repo>>,
 }
 
 /// Who is calling, from the `Authorization` header.
@@ -70,7 +73,7 @@ impl AppState {
         let tokens = load_tokens(&node.cfg)?;
         let oauth = oauth(&node.cfg)?;
         node.set_materialized(engine::dashboards::materialized(&dashboards));
-        Ok(AppState { node, dashboards: Arc::new(std::sync::RwLock::new(dashboards)), tokens: Arc::new(tokens), oauth })
+        Ok(AppState { node, dashboards: Arc::new(std::sync::RwLock::new(dashboards)), tokens: Arc::new(tokens), oauth, repo: None })
     }
 
     pub fn caller(&self, authorization: Option<&str>) -> Caller {

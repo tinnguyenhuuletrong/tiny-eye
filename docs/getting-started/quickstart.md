@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/i
 In the first terminal:
 
 ```bash
-cd ~/.tiny-eye && ./tiny-eye
+~/.tiny-eye/tiny-eye
 ```
 
 Or, with Docker instead of steps 1 and 2:
@@ -47,8 +47,17 @@ Or, with Docker instead of steps 1 and 2:
 docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
-The node listens on `127.0.0.1:7070` and keeps its data under `./data` (here
-`~/.tiny-eye/data`; in the container, the `tiny-eye-data` volume). It starts in about a second.
+The node listens on `127.0.0.1:7070`. Its first start writes a config, `~/.tiny-eye/tiny-eye.yaml`,
+and keeps everything in that folder (in the container, the `tiny-eye-data` volume):
+
+```text
+~/.tiny-eye/
+  tiny-eye.yaml   the config: only what differs from the defaults
+  dashboards/     dashboards as YAML
+  data/           your telemetry
+```
+
+The folder is a git repository: every change to the config or a dashboard is a commit. It starts in about a second.
 Wait for the line `tiny-eye 0.1.0 is ready` (the version may differ), followed by the addresses
 to use, then check it from the second terminal:
 
@@ -59,7 +68,7 @@ curl -s localhost:7070/healthz
 
 :::tip[From a clone]
 Working on tiny-eye itself? `make run` builds the web UI and the binary, then starts a node with
-`config/dev.yaml` (faster flushes, data under `./data` in the clone). It needs Rust, a C/C++
+`config/dev.yaml` (faster flushes, data under `config/data` in the clone). It needs Rust, a C/C++
 compiler and Node.js; see [Build from source](installation.mdx#build-from-source). The first
 build compiles DuckDB and takes several minutes.
 :::
@@ -211,7 +220,7 @@ ChatGPT (with charts in the chat) and other clients: [AI agents over MCP](../exa
 
 Press Ctrl-C in the first terminal (`docker stop` for the container). tiny-eye flushes buffered
 rows to Parquet and checkpoints them into the catalog before it exits. Your data stays in
-`./data` for the next start.
+`~/.tiny-eye/data` for the next start.
 
 ## Next steps
 

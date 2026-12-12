@@ -34,7 +34,7 @@ Logs go to stderr; set the level with `RUST_LOG` (default `info`). At start the 
 
 ### Required files and directories
 
-- **DuckDB extensions** `icu`, `ducklake`, `httpfs` (and `postgres_scanner` for a PostgreSQL catalog) for the bundled DuckDB version (v2.0.1), in `duckdb.extension_dir`, laid out as `<dir>/v2.0.1/<platform>/*.duckdb_extension`. A release tarball ships them in `duckdb_ext/` next to the binary, which the default `{exe_dir}/duckdb_ext` finds; the image ships them in `/opt/tiny-eye/duckdb_ext`; `make tools` fills `.tools/duckdb_ext`. When the setting is empty, or it is the default and no `duckdb_ext/` sits next to the binary, DuckDB downloads them on first start, which needs network access. A directory you set that does not exist fails the start.
+- **DuckDB extensions** `icu`, `ducklake`, `httpfs` (and `postgres_scanner` for a PostgreSQL catalog) for the bundled DuckDB version (v2.0.1), in `duckdb.extension_dir`, laid out as `<dir>/v2.0.1/<platform>/*.duckdb_extension`. A release tarball and the image ship them in `duckdb_ext/` next to the binary, which the default `{exe_dir}/duckdb_ext` finds; a binary built in a clone finds `.tools/duckdb_ext` (`make tools` fills it). No config file needs to name them. When the setting is empty, or it is the default and no `duckdb_ext/` sits next to the binary, DuckDB downloads them on first start, which needs network access. A directory you set that does not exist fails the start.
 - **Writable paths:** `storage.url` (local mode), `catalog.url`, `ingest.wal_dir`, `fleet.dir`, `materialize.path`, and `dashboards.dir` if dashboards are saved from the UI.
 
 ### systemd
@@ -72,16 +72,14 @@ extensions inside (`make docker`, tag `tiny-eye:dev`). The release workflow publ
 docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
-What the image sets for you, through `TINY_EYE__*` environment variables:
+What the image sets for you:
 
-- `server.listen: 0.0.0.0:7070`, so the port is reachable from outside the container; OTLP/gRPC follows on `0.0.0.0:4317` (`server.otlp_grpc_listen: ":4317"`);
-- `duckdb.extension_dir: /opt/tiny-eye/duckdb_ext`, so the node needs no network at start;
-- storage, catalog, WAL, materialized panels and fleet copies under the `/data` volume, and dashboards in `/etc/tiny-eye/dashboards`
-  (writable by the `tinyeye` user, so saving from the UI works; mount your own directory there);
+- the `/data` volume is the [config folder](../getting-started/installation.mdx#the-config-folder): the node runs with `--config /data/tiny-eye.yaml`, written on the first start, with `dashboards/` and `data/` beside it and git (in the image) for their history;
+- `server.listen: 0.0.0.0:7070` (an environment variable), so the port is reachable from outside the container; OTLP/gRPC follows on `0.0.0.0:4317` (`server.otlp_grpc_listen: ":4317"`);
+- the DuckDB extensions next to the binary (`/usr/local/bin/duckdb_ext`), where the default finds them, so the node needs no network at start;
 - it runs as a non-root user (uid 10001).
 
-Override any key with another `-e TINY_EYE__SECTION__KEY=value`, or mount a config file and pass
-`--config /path/file.yaml`. The node handles `SIGTERM`, so `docker stop` flushes buffered rows if
+Edit `/data/tiny-eye.yaml` in the volume, or override single keys with `-e TINY_EYE__SECTION__KEY=value`. The node handles `SIGTERM`, so `docker stop` flushes buffered rows if
 the stop timeout (default 10 s) covers the final flush; raise it with `--stop-timeout` for large
 arenas. Building the image compiles DuckDB: give Docker at least 8 GB of memory, and raise
 `--build-arg BUILD_JOBS=` on bigger builders.

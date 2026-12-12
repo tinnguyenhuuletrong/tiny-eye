@@ -7,6 +7,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_norway::Value;
 use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const DEFAULT_YAML: &str = include_str!("../../../config/default.yaml");
@@ -25,16 +26,38 @@ fn exe_dir() -> String {
         .unwrap_or_else(|| ".".into())
 }
 
-/// `{exe_dir}` → the binary's directory. Only the built-in default may fall back to DuckDB's own
-/// install when its directory is missing (a `cargo build` binary has no `duckdb_ext/` beside it);
-/// a path the operator set is kept, so a typo fails at start instead of downloading extensions.
+/// The config file when `--config` is not given: `~/.tiny-eye/tiny-eye.yaml`.
+pub fn default_file() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).context("HOME is not set: pass --config <file.yaml>")?;
+    Ok(PathBuf::from(home).join(".tiny-eye").join("tiny-eye.yaml"))
+}
+
+/// The folder of a config file, absolute: what its relative paths are relative to.
+pub fn folder_of(file: &Path) -> PathBuf {
+    let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    file.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// `{exe_dir}` → the binary's directory. The built-in default (`{exe_dir}/duckdb_ext`, where a
+/// release keeps them) also finds a clone's `.tools/duckdb_ext` (`make ext`) from a binary built
+/// in `target/<profile>/`, so no config file needs to name extensions. When neither exists, only
+/// the default falls back to DuckDB's own install; a path the operator set is kept, so a typo
+/// fails at start instead of downloading extensions.
 fn resolve_extension_dir(raw: &str, is_default: bool) -> String {
-    let dir = raw.replace(EXE_DIR, &exe_dir());
-    if is_default && !std::path::Path::new(&dir).is_dir() {
-        tracing::warn!("no extensions at {dir:?} (the default, next to the binary): DuckDB installs them from the network instead");
-        return String::new();
+    resolve_extension_dir_from(raw, is_default, &exe_dir())
+}
+
+fn resolve_extension_dir_from(raw: &str, is_default: bool, exe: &str) -> String {
+    let dir = raw.replace(EXE_DIR, exe);
+    if !is_default || Path::new(&dir).is_dir() {
+        return dir;
     }
-    dir
+    let clone = Path::new(exe).ancestors().nth(2).map(|repo| repo.join(".tools/duckdb_ext"));
+    if let Some(c) = clone.filter(|c| c.is_dir()) {
+        return c.display().to_string();
+    }
+    tracing::warn!("no extensions at {dir:?} (the default, next to the binary): DuckDB installs them from the network instead");
+    String::new()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -476,14 +499,41 @@ fn merge(base: &mut Value, over: Value) {
 }
 
 impl Config {
-    /// Defaults ← optional file ← `TINY_EYE__*` environment.
-    pub fn load(file: Option<&std::path::Path>) -> Result<Config> {
+    /// Defaults ← `file` ← `TINY_EYE__*` environment; relative paths are relative to the file's folder.
+    pub fn load(file: &Path) -> Result<Config> {
+        let text = std::fs::read_to_string(file).with_context(|| format!("reading config {}", file.display()))?;
+        Self::load_text(Some(&text), file)
+    }
+
+    /// As [`Config::load`], with `text` standing in for the content of `file` (`None`: no file yet).
+    pub fn load_text(text: Option<&str>, file: &Path) -> Result<Config> {
         let env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k.starts_with(ENV_PREFIX)).collect();
-        let text = match file {
-            Some(p) => Some(std::fs::read_to_string(p).with_context(|| format!("reading config {}", p.display()))?),
-            None => None,
-        };
-        Self::from_layers(text.as_deref(), &env)
+        let mut cfg = Self::from_layers(text, &env).with_context(|| format!("config {}", file.display()))?;
+        cfg.rebase(&folder_of(file));
+        Ok(cfg)
+    }
+
+    /// Relative paths → under `dir`, so the data stays beside its config whichever directory the
+    /// node starts in. URLs (`s3://`, `postgres:`) and empty values ("in memory") are kept.
+    fn rebase(&mut self, dir: &Path) {
+        for p in [
+            &mut self.storage.url,
+            &mut self.catalog.url,
+            &mut self.duckdb.extension_dir,
+            &mut self.ingest.wal_dir,
+            &mut self.fleet.dir,
+            &mut self.auth.oauth.store,
+            &mut self.dashboards.dir,
+            &mut self.materialize.path,
+        ] {
+            if !p.is_empty() && !p.contains("://") && !p.starts_with("postgres:") && Path::new(p.as_str()).is_relative() {
+                let mut rel = p.as_str();
+                while let Some(r) = rel.strip_prefix("./") {
+                    rel = r;
+                }
+                *p = dir.join(rel).display().to_string();
+            }
+        }
     }
 
     pub fn from_layers(file: Option<&str>, env: &[(String, String)]) -> Result<Config> {
@@ -740,6 +790,45 @@ mod tests {
         let env = [("TINY_EYE__DUCKDB__EXTENSION_DIR".to_string(), "{exe_dir}/../ext".to_string())];
         let c = Config::from_layers(None, &env).expect("env");
         assert_eq!(c.duckdb.extension_dir, format!("{dir}/../ext"), "the placeholder works from the environment too");
+    }
+
+    #[test]
+    fn paths_are_relative_to_the_config_file() {
+        let file = Path::new("/srv/te/tiny-eye.yaml");
+        let c = Config::load_text(Some("ingest: { wal_dir: ../wal }\nmaterialize: { path: \"\" }\n"), file).expect("cfg");
+        assert_eq!(c.storage.url, "/srv/te/data/objects", "a default lands in the folder");
+        assert_eq!(c.catalog.url, "/srv/te/data/catalog.ducklake");
+        assert_eq!(c.dashboards.dir, "/srv/te/dashboards");
+        assert_eq!(c.ingest.wal_dir, "/srv/te/../wal", "a path set in the file too");
+        assert_eq!(c.materialize.path, "", "empty stays in memory");
+        let c = Config::load_text(
+            Some("storage: { url: s3://b/p }\ncatalog: { url: \"postgres:host=db\" }\nfleet: { publish_interval: 0s, refresh_interval: 0s, dir: /abs/f }\n"),
+            file,
+        )
+        .expect("cfg");
+        assert_eq!(
+            (c.storage.url.as_str(), c.catalog.url.as_str(), c.fleet.dir.as_str()),
+            ("s3://b/p", "postgres:host=db", "/abs/f"),
+            "URLs and absolute paths are kept"
+        );
+    }
+
+    #[test]
+    fn a_binary_built_in_a_clone_finds_its_extensions() {
+        let repo = tempfile::tempdir().expect("dir");
+        let exe = repo.path().join("target/release");
+        std::fs::create_dir_all(&exe).expect("mkdir");
+        let exe = exe.display().to_string();
+        assert_eq!(resolve_extension_dir_from("{exe_dir}/duckdb_ext", true, &exe), "", "nothing anywhere: DuckDB's own install");
+        std::fs::create_dir_all(repo.path().join(".tools/duckdb_ext")).expect("mkdir");
+        assert_eq!(
+            resolve_extension_dir_from("{exe_dir}/duckdb_ext", true, &exe),
+            repo.path().join(".tools/duckdb_ext").display().to_string(),
+            "make ext's copy in the clone"
+        );
+        std::fs::create_dir_all(format!("{exe}/duckdb_ext")).expect("mkdir");
+        assert_eq!(resolve_extension_dir_from("{exe_dir}/duckdb_ext", true, &exe), format!("{exe}/duckdb_ext"), "next to the binary first");
+        assert_eq!(resolve_extension_dir_from("/set/by/you", false, &exe), "/set/by/you", "an operator's path is never replaced");
     }
 
     #[test]

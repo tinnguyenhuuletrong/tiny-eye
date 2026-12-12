@@ -14,7 +14,7 @@ flowchart LR
   A -->|HTTP| P[payments :3001]
   A -->|OTLP/gRPC :4317| T[tiny-eye :7070 / :4317]
   P -->|OTLP/HTTP protobuf :7070| T
-  T --> D[./data/demo: Parquet + DuckLake]
+  T --> D[examples/demo/data: Parquet + DuckLake]
   U[dashboards, curl + TQS, MCP agents] --> T
 ```
 
@@ -70,7 +70,7 @@ OK: both transports delivered traces, logs and metrics
 ```
 
 `make demo` builds the binary (web UI included) and starts it with `examples/demo/tiny-eye.yaml`:
-data under `./data/demo`, a 15 s flush interval, and the dashboards from
+data under `examples/demo/data`, a 15 s flush interval, and the dashboards from
 `examples/demo/dashboards`. `make demo-app` installs the app's npm packages and starts both
 services; they export to `http://127.0.0.1:7070` by default (`OTEL_EXPORTER_OTLP_ENDPOINT`
 overrides it). `make demo-load` runs `grafana/k6` in Docker against the shop on port 3000.
