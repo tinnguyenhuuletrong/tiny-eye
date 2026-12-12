@@ -23,7 +23,7 @@ Servers: `POST /mcp` on the node (streamable HTTP; tools need the scope shown, a
 
 `*` required. Full input schemas: `schema/generated/mcp-tools.json` (the exact `tools/list` result).
 
-`run_tqs`, `get_trace_waterfall`, `search_logs`, `get_dashboard` show their result in the MCP App view `ui://tiny-eye/view.html` (charts, tables, trace waterfalls) in hosts that support MCP Apps; their result then also carries the data as `structuredContent`.
+`run_tqs`, `get_trace_waterfall`, `search_logs`, `get_dashboard` show their result in the MCP App view `ui://tiny-eye/view.html` (charts, tables, trace waterfalls) in hosts that support MCP Apps; their result then also carries the data for the view in `_meta` (`tiny-eye/data`, `tiny-eye/query`), which hosts do not show the model.
 
 ## Instructions sent to agents
 

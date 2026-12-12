@@ -13,6 +13,7 @@ import "./mcp-app.css";
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { ApiError, setTransport, type Dashboard, type Problem, type QueryResponse, type Tqs } from "./api";
+import { MCP_TOOL_ROUTES } from "./mcp-tools.gen";
 import { Board } from "./board";
 import { PanelBody } from "./panels";
 import { RANGES, type Range } from "./tqs";
@@ -22,7 +23,7 @@ import { Empty, Seg, ToastHost } from "./ui";
 const PROTOCOL = "2026-01-26";
 
 type Json = Record<string, unknown>;
-interface ToolResult { content?: { type: string; text?: string }[]; structuredContent?: Json; isError?: boolean; _meta?: Json }
+interface ToolResult { content?: { type: string; text?: string }[]; isError?: boolean; _meta?: Json }
 interface HostContext { theme?: "light" | "dark"; toolInfo?: { tool?: { name?: string } } }
 
 // ---- the host bridge -------------------------------------------------------------------------
@@ -106,33 +107,42 @@ function noHost(): void {
 /** The web UI's API calls, made as tool calls through the host. */
 function viaHost(): void {
   setTransport(async (method, path, body) => {
-    let name: string, args: Json;
-    const doc = typeof body === "string" ? (JSON.parse(body) as Json) : (body as Json);
-    if (method === "POST" && path === "/api/v1/query") [name, args] = ["run_tqs", doc];
-    else if (method === "GET" && path === "/api/v1/dashboards") [name, args] = ["list_dashboards", {}];
-    else if (method === "GET" && path.startsWith("/api/v1/dashboards/")) [name, args] = ["get_dashboard", { id: decodeURIComponent(path.slice(19)) }];
-    else if (method === "GET" && path === "/api/v1/catalog") [name, args] = ["discover_telemetry_catalog", {}];
-    else throw new ApiError(400, [], "not available in this view; ask in the chat");
-    const r = await request<ToolResult>("tools/call", { name, arguments: args });
+    const call = toolFor(method, path, body);
+    if (!call) throw new ApiError(400, [], "not available in this view; ask in the chat");
+    const r = await request<ToolResult>("tools/call", call);
     if (r.isError) {
       const { status, body } = dataBlock(r);
       const problems = ((body as { problems?: Problem[] })?.problems ?? []) as Problem[];
       throw new ApiError(status, problems, problems.length ? problems.map(p => `${p.code} at ${p.path}: ${p.message}`).join("; ") : String(body));
     }
-    return unwrap(r.structuredContent) ?? dataBlock(r).body;
+    return dataBlock(r).body;
   });
 }
 
-/** tiny-eye wraps a non-object answer (a list) as `{ "value": … }`, since structuredContent is an object. */
-function unwrap(sc?: Json): unknown {
-  if (sc && Object.keys(sc).length === 1 && "value" in sc) return sc.value;
-  return sc;
+/** The tool that runs an API call as it is, with its arguments (generated from openapi.yaml). */
+function toolFor(method: string, path: string, body: unknown): { name: string; arguments: Json } | null {
+  for (const r of MCP_TOOL_ROUTES) {
+    if (r.method !== method) continue;
+    const names: string[] = [];
+    const pattern = new RegExp(`^${r.path.replace(/\{(\w+)\}/g, (_, n: string) => { names.push(n); return "([^/]+)"; })}$`);
+    const m = path.match(pattern);
+    if (!m) continue;
+    const args: Json = typeof body === "string" ? JSON.parse(body) : ((body as Json | undefined) ?? {});
+    names.forEach((n, i) => { args[n] = decodeURIComponent(m[i + 1]); });
+    return { name: r.tool, arguments: args };
+  }
+  return null;
+}
+
+/** What an app tool's result carries for the view (see `for_view` in crates/server/src/mcp.rs). */
+function viewData(r: ToolResult): Json | undefined {
+  return r._meta?.["tiny-eye/data"] as Json | undefined;
 }
 
 /**
  * The TQS document behind a result, which says how to draw it: from the result's `_meta`, else
- * the tool's arguments when they are one (run_tqs), else guessed from the rows' columns (a host
- * may pass on `structuredContent` but not `_meta`, and a shortcut's arguments are not a query).
+ * the tool's arguments when they are one (run_tqs), else guessed from the rows' columns (a
+ * shortcut's arguments are not a query).
  */
 function queryOf(result: ToolResult, input: Json | null, d: QueryResponse): Tqs {
   const meta = result._meta?.["tiny-eye/query"] as Tqs | undefined;
@@ -175,8 +185,21 @@ function DashboardView({ dash, live }: { dash: Dashboard; live: boolean }) {
   );
 }
 
+/** A heading for a result whose query has no title (the shortcut tools' queries have none). */
+function titleOf(doc: Tqs): string {
+  const t = doc as Tqs & { title?: string; trace_id?: string };
+  if (t.title) return t.title;
+  switch (doc.kind) {
+    case "trace": return t.trace_id ? `Trace ${t.trace_id.slice(0, 12)}…` : "Trace";
+    case "log_search": return "Logs";
+    case "log_patterns": return "Log patterns";
+    case "trace_search": return "Traces";
+    default: return doc.id;
+  }
+}
+
 function QueryView({ doc, d }: { doc: Tqs; d: QueryResponse }) {
-  const title = (doc as { title?: string }).title ?? doc.id;
+  const title = titleOf(doc);
   return (
     <div class="app-view">
       <div class="app-head"><h1 class="app-title">{title}</h1><span class="app-kind">{doc.kind}</span></div>
@@ -215,7 +238,7 @@ function App() {
   if (failed) return <div class="app-view"><Empty>{failed}</Empty></div>;
   if (!ready || !result) return <div class="app-view"><Empty>Waiting for the result…</Empty></div>;
   if (result.isError) return <div class="app-view"><Empty>The query failed; the details are in the chat.</Empty></div>;
-  const sc = unwrap(result.structuredContent) as Json | undefined;
+  const sc = viewData(result);
   if (sc && Array.isArray(sc.panels)) return <DashboardView dash={sc as unknown as Dashboard} live={live} />;
   if (sc && Array.isArray(sc.series) && Array.isArray(sc.rows)) {
     const d = sc as unknown as QueryResponse;

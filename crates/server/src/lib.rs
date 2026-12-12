@@ -116,10 +116,13 @@ fn oauth(cfg: &Config) -> anyhow::Result<Option<Arc<mcp_oauth::OAuth<mcp_oauth::
                 scopes: a.scopes.iter().map(|s| name(s).to_string()).collect(),
             })
             .collect(),
-    )?;
+    )?
+    .with_lockout(mcp_oauth::Lockout { failures: o.lockout_failures, duration: o.lockout.0 });
+    // The protected resource is the MCP endpoint, wherever openapi.yaml puts it.
+    let mcp = api::OPERATIONS.iter().find(|op| op.id == "mcp_http").map(|op| op.path).unwrap_or("/mcp");
     let settings = mcp_oauth::Settings {
         issuer: cfg.server.public_url.clone(),
-        resource_path: "/mcp".into(),
+        resource_path: mcp.into(),
         scopes: OAUTH_SCOPES.iter().map(|(n, _)| n.to_string()).collect(),
         access_ttl: o.access_token_ttl.0,
         refresh_ttl: o.refresh_token_ttl.0,
@@ -204,7 +207,7 @@ impl mcp::Backend for Local {
         let req = req.body(axum::body::Body::from(call.body.unwrap_or_default()))?;
         let resp = self.app.clone().oneshot(req).await?;
         let status = resp.status().as_u16();
-        let body = axum::body::to_bytes(resp.into_body(), 64 << 20).await?;
+        let body = axum::body::to_bytes(resp.into_body(), BODY_LIMIT).await?;
         Ok((status, String::from_utf8_lossy(&body).into_owned()))
     }
 }

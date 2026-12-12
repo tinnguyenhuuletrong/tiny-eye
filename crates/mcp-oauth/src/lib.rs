@@ -24,7 +24,7 @@ mod accounts;
 mod cimd;
 mod page;
 
-pub use accounts::{Account, Accounts, hash_password};
+pub use accounts::{Account, Accounts, Lockout, hash_password};
 
 use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -49,6 +49,8 @@ const LOGIN_ATTEMPTS: u32 = 5;
 const MAX_CLIENTS: usize = 1000;
 const MAX_LOGINS: usize = 10_000;
 const MAX_REDIRECT_URIS: usize = 10;
+/// A registration request's body, at most: it is stored, and anyone may send one.
+const MAX_REGISTRATION_BYTES: usize = 4096;
 
 /// What the server is and how long its tokens live.
 #[derive(Debug, Clone)]
@@ -88,6 +90,20 @@ impl Settings {
 pub struct Principal {
     pub subject: String,
     pub scopes: Vec<String>,
+    /// Changes when the person's credentials do (for [`Accounts`], a fingerprint of the password
+    /// hash). A refresh that finds another stamp ends the sign-in: a new password signs everyone
+    /// out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stamp: String,
+}
+
+/// Why a sign-in did not succeed. The message is shown to the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// Wrong credentials, a locked account: counts toward the sign-in's attempt limit.
+    Denied(String),
+    /// The provider could not check now (too busy): try again; not counted.
+    Busy(String),
 }
 
 /// One input of a login form.
@@ -111,8 +127,8 @@ pub enum Begin {
 /// How a person proves who they are. Swap the built-in [`Accounts`] for another login.
 pub trait IdentityProvider: Send + Sync + 'static {
     fn begin(&self, login: &str) -> Begin;
-    /// The person from the form fields or the callback query, or a message to show them.
-    fn finish(&self, input: &HashMap<String, String>) -> impl Future<Output = Result<Principal, String>> + Send;
+    /// The person from the form fields or the callback query, or why not.
+    fn finish(&self, input: &HashMap<String, String>) -> impl Future<Output = Result<Principal, Refused>> + Send;
     /// The person as of now, when a refresh token is used: `None` ends the grant (account
     /// removed); the scopes returned replace the grant's (never wider than it).
     fn refresh(&self, p: &Principal) -> Option<Principal> {
@@ -181,6 +197,8 @@ struct Saved {
 #[derive(Default)]
 struct Live {
     saved: Saved,
+    /// Bumped by every change to `saved`; numbers the snapshots written to the store.
+    version: u64,
     access: HashMap<String, Grant>,
     codes: HashMap<String, Code>,
     logins: HashMap<String, Login>,
@@ -192,6 +210,8 @@ pub struct OAuth<P> {
     provider: P,
     live: Mutex<Live>,
     documents: cimd::Documents,
+    /// The version of the snapshot last written to the store.
+    written: Mutex<u64>,
 }
 
 fn now_s() -> u64 {
@@ -306,7 +326,13 @@ impl<P: IdentityProvider> OAuth<P> {
             _ => Saved::default(),
         };
         let documents = cimd::Documents::new(settings.test_loopback_client_documents);
-        Ok(Arc::new(OAuth { settings, provider, live: Mutex::new(Live { saved, ..Default::default() }), documents }))
+        Ok(Arc::new(OAuth {
+            settings,
+            provider,
+            live: Mutex::new(Live { saved, ..Default::default() }),
+            documents,
+            written: Mutex::new(0),
+        }))
     }
 
     pub fn settings(&self) -> &Settings {
@@ -325,16 +351,24 @@ impl<P: IdentityProvider> OAuth<P> {
         live.saved.refresh.retain(|_, r| r.grant.expires_s > now);
     }
 
-    /// Writes clients and refresh tokens (atomically, mode 0600). Errors are logged: a failed
-    /// write costs a re-login after a restart, not a refusal now.
-    fn save(&self, live: &Live) {
+    /// Writes clients and refresh tokens (atomically, mode 0600), after releasing the lock, so
+    /// token checks never wait for the disk; an older snapshot never replaces a newer one.
+    /// Errors are logged: a failed write costs a re-login after a restart, not a refusal now.
+    fn save(&self, mut live: std::sync::MutexGuard<'_, Live>) {
         let Some(path) = &self.settings.store else { return };
+        live.version += 1;
+        let (version, bytes) = (live.version, serde_json::to_vec(&live.saved));
+        drop(live);
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if *written >= version {
+            return;
+        }
         let write = || -> anyhow::Result<()> {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
             let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, serde_json::to_vec(&live.saved)?)?;
+            std::fs::write(&tmp, bytes?)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -343,8 +377,9 @@ impl<P: IdentityProvider> OAuth<P> {
             std::fs::rename(&tmp, path)?;
             Ok(())
         };
-        if let Err(e) = write() {
-            tracing::error!("saving OAuth clients and refresh tokens to {}: {e:#}", path.display());
+        match write() {
+            Ok(()) => *written = version,
+            Err(e) => tracing::error!("saving OAuth clients and refresh tokens to {}: {e:#}", path.display()),
         }
     }
 
@@ -412,6 +447,9 @@ impl<P: IdentityProvider> OAuth<P> {
     /// RFC 7591, public clients only.
     async fn register(State(s): State<Arc<Self>>, body: axum::body::Bytes) -> Response {
         let bad = |d: &str| oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", d);
+        if body.len() > MAX_REGISTRATION_BYTES {
+            return bad(&format!("the registration is larger than {MAX_REGISTRATION_BYTES} bytes"));
+        }
         let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else { return bad("the body must be a JSON object") };
         let uris: Vec<String> =
             req["redirect_uris"].as_array().map(|a| a.iter().filter_map(|u| u.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -436,15 +474,16 @@ impl<P: IdentityProvider> OAuth<P> {
             let mut live = s.lock();
             Self::prune(&mut live, now);
             if live.saved.clients.len() >= MAX_CLIENTS {
-                // Make room: the least recently used client with no live grant, idle long enough
-                // that it is not in the middle of a sign-in.
+                // Make room: a client with no live grant, preferring one idle long enough that it
+                // is not in the middle of a sign-in, then the least recently used. Registration is
+                // open to anyone, so a flood of them must not lock real clients out.
                 let held: std::collections::HashSet<&String> = live.saved.refresh.values().map(|r| &r.grant.client_id).collect();
                 let idle = live
                     .saved
                     .clients
                     .iter()
-                    .filter(|(k, c)| !held.contains(k) && c.last_used_s + LOGIN_TTL_S < now)
-                    .min_by_key(|(_, c)| c.last_used_s)
+                    .filter(|(k, _)| !held.contains(k))
+                    .min_by_key(|(_, c)| (c.last_used_s + LOGIN_TTL_S >= now, c.last_used_s))
                     .map(|(k, _)| k.clone());
                 match idle {
                     Some(k) => {
@@ -457,7 +496,7 @@ impl<P: IdentityProvider> OAuth<P> {
                 id.clone(),
                 Client { name: name.clone(), redirect_uris: uris.clone(), created_s: now, last_used_s: now, host: None },
             );
-            s.save(&live);
+            s.save(live);
         }
         tracing::info!(client = %name, "OAuth client registered");
         (
@@ -614,11 +653,18 @@ impl<P: IdentityProvider> OAuth<P> {
         };
         let principal = match self.provider.finish(input).await {
             Ok(p) => p,
-            Err(message) => {
-                let live = self.lock();
-                if !live.logins.contains_key(login_id) {
+            Err(refused) => {
+                let mut live = self.lock();
+                let Some(l) = live.logins.get_mut(login_id) else {
                     return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application.");
-                }
+                };
+                let message = match refused {
+                    Refused::Denied(m) => m,
+                    Refused::Busy(m) => {
+                        l.attempts = l.attempts.saturating_sub(1); // not the person's fault
+                        m
+                    }
+                };
                 drop(live);
                 return match self.provider.begin(login_id) {
                     Begin::Form(fields) => page::login(
@@ -644,7 +690,7 @@ impl<P: IdentityProvider> OAuth<P> {
             return Self::redirect_error(&login.redirect_uri, "access_denied", login.state.as_deref());
         }
         let code = random();
-        let principal = Principal { subject: principal.subject, scopes: granted };
+        let principal = Principal { subject: principal.subject, scopes: granted, stamp: principal.stamp };
         tracing::info!(subject = %principal.subject, scopes = ?principal.scopes, "OAuth sign-in");
         live.codes.insert(sha256(&code), Code { login: login.clone(), principal, expires_s: now_s() + CODE_TTL_S });
         drop(live);
@@ -661,7 +707,14 @@ impl<P: IdentityProvider> OAuth<P> {
     /// Issues an access and a refresh token for `grant` (a new family member).
     /// The sign-in (grant family) ends at `grant_end_s`: it lasts `refresh_ttl` from the sign-in,
     /// and refreshing does not extend it.
-    fn issue(&self, live: &mut Live, principal: Principal, client_id: &str, family: &str, grant_end_s: u64) -> Response {
+    fn issue(
+        &self,
+        mut live: std::sync::MutexGuard<'_, Live>,
+        principal: Principal,
+        client_id: &str,
+        family: &str,
+        grant_end_s: u64,
+    ) -> Response {
         let now = now_s();
         let (access, refresh) = (random(), random());
         let grant = |expires_s: u64| Grant { principal: principal.clone(), client_id: client_id.into(), family: family.into(), expires_s };
@@ -718,7 +771,7 @@ impl<P: IdentityProvider> OAuth<P> {
                     return oauth_error(StatusCode::BAD_REQUEST, "invalid_target", "unknown resource");
                 }
                 let (family, end) = (random(), now_s() + s.settings.refresh_ttl.as_secs());
-                s.issue(&mut live, code.principal, client_id, &family, end)
+                s.issue(live, code.principal, client_id, &family, end)
             }
             "refresh_token" => {
                 let key = sha256(get("refresh_token"));
@@ -730,25 +783,36 @@ impl<P: IdentityProvider> OAuth<P> {
                     // A rotated-out token came back: it leaked. End the whole grant.
                     tracing::warn!(subject = %old.grant.principal.subject, "a used refresh token was presented again; revoking the grant");
                     Self::revoke_family(&mut live, &old.grant.family);
-                    s.save(&live);
+                    s.save(live);
                     return grant_err("refresh token already used; sign in again");
                 }
                 let Some(now) = s.provider.refresh(&old.grant.principal) else {
                     Self::revoke_family(&mut live, &old.grant.family);
-                    s.save(&live);
+                    s.save(live);
                     return grant_err("the account no longer exists");
                 };
+                if now.stamp != old.grant.principal.stamp {
+                    Self::revoke_family(&mut live, &old.grant.family);
+                    s.save(live);
+                    return grant_err("the account's password changed; sign in again");
+                }
                 let scopes: Vec<String> = old.grant.principal.scopes.iter().filter(|x| now.scopes.contains(x)).cloned().collect();
                 if scopes.is_empty() {
                     Self::revoke_family(&mut live, &old.grant.family);
-                    s.save(&live);
+                    s.save(live);
                     return grant_err("the account no longer has any of the granted scopes");
                 }
                 if let Some(r) = live.saved.refresh.get_mut(&key) {
                     r.used = true;
                 }
                 // The new tokens end when the sign-in does.
-                s.issue(&mut live, Principal { subject: now.subject, scopes }, client_id, &old.grant.family, old.grant.expires_s)
+                s.issue(
+                    live,
+                    Principal { subject: now.subject, scopes, stamp: now.stamp },
+                    client_id,
+                    &old.grant.family,
+                    old.grant.expires_s,
+                )
             }
             "" => oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "grant_type is required"),
             g => oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", &format!("{g:?}")),
@@ -767,7 +831,7 @@ impl<P: IdentityProvider> OAuth<P> {
             } else {
                 live.access.remove(&key);
             }
-            s.save(&live);
+            s.save(live);
         }
         StatusCode::OK.into_response()
     }

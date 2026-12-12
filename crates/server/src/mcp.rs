@@ -243,14 +243,15 @@ fn data_block(status: u16, body: &str) -> Value {
     })
 }
 
-/// Hands an app tool's answer to the view: as `structuredContent` (an object, so a list becomes
-/// `{"value": [...]}`), with the query that produced it in `_meta`, so a shortcut tool's result
-/// is drawn like its TQS document says.
+/// Hands an app tool's answer to the view, in `_meta`: hosts pass it to the view, not to the
+/// model, which reads the answer only inside the `<data>` block (`structuredContent` would reach
+/// some models as plain JSON, telemetry text included). With it goes the query that produced it,
+/// so a shortcut tool's result is drawn the way its TQS document says.
 fn for_view(result: &mut Value, body: &str, query: Option<&str>) {
     let Ok(v) = serde_json::from_str::<Value>(body) else { return };
-    result["structuredContent"] = if v.is_object() { v } else { json!({"value": v}) };
+    result["_meta"] = json!({"tiny-eye/data": v});
     if let Some(q) = query.and_then(|q| serde_json::from_str::<Value>(q).ok()) {
-        result["_meta"] = json!({"tiny-eye/query": q});
+        result["_meta"]["tiny-eye/query"] = q;
     }
 }
 

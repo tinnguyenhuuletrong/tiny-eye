@@ -198,15 +198,16 @@ async fn an_agent_works_over_http() {
             assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
             assert_eq!(content["text"].as_str().unwrap(), html);
             assert!(html.contains("ui/initialize") && !html.contains(" src=") && !html.contains("stylesheet"), "one self-contained page");
-            assert!(result["structuredContent"]["rows"].as_array().unwrap().iter().any(|r| r["span_name"] == "POST /pay"), "{result}");
+            assert!(result["_meta"]["tiny-eye/data"]["rows"].as_array().unwrap().iter().any(|r| r["span_name"] == "POST /pay"), "{result}");
             assert_eq!(result["_meta"]["tiny-eye/query"]["kind"], "trace", "the shortcut's TQS document, for the view to draw");
+            assert!(result.get("structuredContent").is_none(), "telemetry reaches the model only inside the <data> block");
             let d = rpc(&url, "q-token", "tools/call", json!({"name": "get_dashboard", "arguments": {"id": "shop"}}))["result"].clone();
-            assert_eq!(d["structuredContent"]["id"], "shop");
+            assert_eq!(d["_meta"]["tiny-eye/data"]["id"], "shop");
             let e = rpc(&url, "q-token", "tools/call", json!({"name": "run_tqs", "arguments": {"tqs": "3", "id": "x", "kind": "timeseries"}}))["result"].clone();
-            assert!(e["isError"] == true && e.get("structuredContent").is_none(), "an error is for the model, not the view");
+            assert!(e["isError"] == true && e.get("_meta").is_none(), "an error is for the model, not the view");
         } else {
             assert!(tools.iter().all(|t| t.get("_meta").is_none()));
-            assert!(result.get("structuredContent").is_none());
+            assert!(result.get("_meta").is_none());
             assert_eq!(view["error"]["code"], -32002);
         }
 

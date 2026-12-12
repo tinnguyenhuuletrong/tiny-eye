@@ -290,6 +290,17 @@
               "$ref": "#/$defs/Duration",
               "default": "30d"
             },
+            "lockout_failures": {
+              "description": "Failed sign-ins in a row that lock an account name, for `lockout`.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 5
+            },
+            "lockout": {
+              "$ref": "#/$defs/Duration",
+              "default": "15m"
+            },
             "store": {
               "description": "File for registered clients and refresh tokens (hashed); empty = in memory only.",
               "type": "string",
@@ -669,6 +680,15 @@
           "$ref": "#/$defs/Duration"
         },
         "refresh_token_ttl": {
+          "$ref": "#/$defs/Duration"
+        },
+        "lockout_failures": {
+          "description": "Failed sign-ins in a row that lock an account name, for `lockout`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lockout": {
           "$ref": "#/$defs/Duration"
         },
         "store": {

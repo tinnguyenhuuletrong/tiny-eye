@@ -1,16 +1,29 @@
 //! The built-in login: named accounts with Argon2id password hashes (PHC strings, salted), for
 //! a single user or a small team, configured without an external identity provider.
 
-use crate::{Begin, Field, IdentityProvider, Principal};
+use crate::{Begin, Field, IdentityProvider, Principal, Refused};
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Failures in a row that lock an account name for [`LOCK_S`].
+/// The default [`Lockout`]: 5 failures in a row lock an account name for 15 minutes.
 const MAX_FAILURES: u32 = 5;
 const LOCK_S: u64 = 900;
+
+/// Failed sign-ins in a row that lock an account name, and for how long.
+#[derive(Debug, Clone, Copy)]
+pub struct Lockout {
+    pub failures: u32,
+    pub duration: std::time::Duration,
+}
+
+impl Default for Lockout {
+    fn default() -> Lockout {
+        Lockout { failures: MAX_FAILURES, duration: std::time::Duration::from_secs(LOCK_S) }
+    }
+}
 /// Password checks running at once. Each Argon2 check takes ~19 MiB and a core for ~50 ms; a
 /// flood beyond this is told to retry instead of exhausting the node.
 const CHECKS_AT_ONCE: usize = 4;
@@ -29,6 +42,13 @@ pub fn hash_password(password: &str) -> anyhow::Result<String> {
     Ok(Argon2::default().hash_password(password.as_bytes()).map_err(|e| anyhow::anyhow!("hashing: {e}"))?.to_string())
 }
 
+/// Changes with the account's password hash: a sign-in made with an old password ends at its
+/// next refresh. (A hash of the hash: the store never holds anything a password can be checked
+/// against.)
+fn stamp(a: &Account) -> String {
+    crate::sha256(&a.password_hash)[..16].to_string()
+}
+
 fn verify(password: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
 }
@@ -42,6 +62,7 @@ pub struct Accounts {
     /// name → (attempts not yet succeeded, locked until, unix s)
     failures: Arc<Mutex<HashMap<String, (u32, u64)>>>,
     checks: Arc<tokio::sync::Semaphore>,
+    lockout: Lockout,
 }
 
 impl Accounts {
@@ -66,7 +87,14 @@ impl Accounts {
             dummy: Arc::new(hash_password("not a password of anyone")?),
             failures: Default::default(),
             checks: Arc::new(tokio::sync::Semaphore::new(CHECKS_AT_ONCE)),
+            lockout: Lockout::default(),
         })
+    }
+
+    /// The same accounts with another lockout policy (at least one failure).
+    pub fn with_lockout(mut self, lockout: Lockout) -> Accounts {
+        self.lockout = Lockout { failures: lockout.failures.max(1), ..lockout };
+        self
     }
 
     /// Counts an attempt *before* the password is checked, so parallel guesses cannot all pass
@@ -75,18 +103,18 @@ impl Accounts {
         let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         // Bound the table: names are attacker-chosen.
         if f.len() > 10_000 {
-            f.retain(|_, (n, until)| *n >= MAX_FAILURES && *until > now);
+            f.retain(|_, (n, until)| *n >= self.lockout.failures && *until > now);
         }
         let e = f.entry(name.to_string()).or_insert((0, 0));
-        if e.0 >= MAX_FAILURES {
+        if e.0 >= self.lockout.failures {
             if e.1 > now {
                 return false;
             }
             *e = (0, 0); // the lock ran out: count again
         }
         e.0 += 1;
-        if e.0 >= MAX_FAILURES {
-            e.1 = now + LOCK_S;
+        if e.0 >= self.lockout.failures {
+            e.1 = now + self.lockout.duration.as_secs();
         }
         true
     }
@@ -104,14 +132,18 @@ impl IdentityProvider for Accounts {
         ])
     }
 
-    async fn finish(&self, input: &HashMap<String, String>) -> Result<Principal, String> {
+    async fn finish(&self, input: &HashMap<String, String>) -> Result<Principal, Refused> {
         let name = input.get("username").map(|s| s.trim().to_string()).unwrap_or_default();
         let password = input.get("password").cloned().unwrap_or_default();
         let Ok(_permit) = self.checks.clone().try_acquire_owned() else {
-            return Err("The server is busy. Try again in a moment.".into());
+            return Err(Refused::Busy("The server is busy. Try again in a moment.".into()));
         };
         if !self.attempt(&name, crate::now_s()) {
-            return Err("Too many failed attempts for this account. Try again in 15 minutes.".into());
+            let minutes = self.lockout.duration.as_secs().div_ceil(60).max(1);
+            return Err(Refused::Denied(format!(
+                "Too many failed attempts for this account. Try again in {minutes} minute{}.",
+                if minutes == 1 { "" } else { "s" }
+            )));
         }
         let account = self.accounts.iter().find(|a| a.name == name).cloned();
         let hash = account.as_ref().map_or_else(|| self.dummy.as_ref().clone(), |a| a.password_hash.clone());
@@ -121,14 +153,14 @@ impl IdentityProvider for Accounts {
             self.succeeded(&name);
         }
         match account {
-            Some(a) if ok => Ok(Principal { subject: a.name, scopes: a.scopes }),
-            _ => Err("Wrong account or password.".into()),
+            Some(a) if ok => Ok(Principal { stamp: stamp(&a), subject: a.name, scopes: a.scopes }),
+            _ => Err(Refused::Denied("Wrong account or password.".into())),
         }
     }
 
     fn refresh(&self, p: &Principal) -> Option<Principal> {
         let a = self.accounts.iter().find(|a| a.name == p.subject)?;
-        Some(Principal { subject: a.name.clone(), scopes: a.scopes.clone() })
+        Some(Principal { subject: a.name.clone(), scopes: a.scopes.clone(), stamp: stamp(a) })
     }
 }
 
@@ -148,7 +180,9 @@ mod tests {
         assert!(h1.starts_with("$argon2id$"), "{h1}");
         assert_ne!(h1, h2, "a random salt per hash");
         let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: h1, scopes: vec!["query".into()] }]).unwrap();
-        assert_eq!(acc.finish(&input("me", "correct horse")).await, Ok(Principal { subject: "me".into(), scopes: vec!["query".into()] }));
+        let me = acc.finish(&input("me", "correct horse")).await.unwrap();
+        assert_eq!((me.subject.as_str(), me.scopes), ("me", vec!["query".to_string()]));
+        assert_eq!(me.stamp.len(), 16, "a fingerprint of the password hash");
         assert!(acc.finish(&input("me", "wrong")).await.is_err());
         assert!(acc.finish(&input("nobody", "correct horse")).await.is_err(), "an unknown name fails like a wrong password");
     }
@@ -157,10 +191,38 @@ mod tests {
     async fn repeated_failures_lock_the_account() {
         let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
         for _ in 0..MAX_FAILURES {
-            assert_eq!(acc.finish(&input("me", "guess")).await.unwrap_err(), "Wrong account or password.");
+            assert_eq!(acc.finish(&input("me", "guess")).await.unwrap_err(), Refused::Denied("Wrong account or password.".into()));
         }
         let e = acc.finish(&input("me", "pw")).await.unwrap_err();
-        assert!(e.contains("Too many failed attempts"), "even the right password waits out the lock: {e}");
+        assert_eq!(
+            e,
+            Refused::Denied("Too many failed attempts for this account. Try again in 15 minutes.".into()),
+            "even the right password waits out the lock"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_lockout_is_configurable() {
+        let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }])
+            .unwrap()
+            .with_lockout(Lockout { failures: 2, duration: std::time::Duration::from_secs(60) });
+        for _ in 0..2 {
+            assert!(matches!(acc.finish(&input("me", "guess")).await, Err(Refused::Denied(m)) if m.starts_with("Wrong")));
+        }
+        assert_eq!(
+            acc.finish(&input("me", "pw")).await.unwrap_err(),
+            Refused::Denied("Too many failed attempts for this account. Try again in 1 minute.".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_password_changes_the_stamp() {
+        let account = |h: String| Account { name: "me".into(), password_hash: h, scopes: vec!["query".into()] };
+        let old = Accounts::new(vec![account(hash_password("old password").unwrap())]).unwrap();
+        let signed_in = old.finish(&input("me", "old password")).await.unwrap();
+        assert_eq!(old.refresh(&signed_in).unwrap().stamp, signed_in.stamp, "same password, same stamp");
+        let new = Accounts::new(vec![account(hash_password("new password").unwrap())]).unwrap();
+        assert_ne!(new.refresh(&signed_in).unwrap().stamp, signed_in.stamp, "the grant made with the old password ends");
     }
 
     #[test]
@@ -190,11 +252,10 @@ mod concurrency {
             .collect();
         let (mut wrong, mut busy) = (0, 0);
         for t in tries {
-            let e = t.await.unwrap();
-            match e.as_str() {
-                "Wrong account or password." => wrong += 1,
-                "The server is busy. Try again in a moment." => busy += 1,
-                e => assert!(e.contains("Too many"), "{e}"),
+            match t.await.unwrap() {
+                Refused::Denied(m) if m == "Wrong account or password." => wrong += 1,
+                Refused::Busy(_) => busy += 1,
+                Refused::Denied(m) => assert!(m.contains("Too many"), "{m}"),
             }
         }
         assert!(wrong <= MAX_FAILURES as usize, "{wrong} passwords were checked; at most {MAX_FAILURES} may be");
