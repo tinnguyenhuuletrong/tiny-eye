@@ -69,7 +69,7 @@ extensions inside (`make docker`, tag `tiny-eye:dev`). The release workflow publ
 `:latest`).
 
 ```bash
-docker run -p 7070:7070 -p 4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
+docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
 ```
 
 What the image sets for you, through `TINY_EYE__*` environment variables:

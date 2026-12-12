@@ -21,18 +21,18 @@ tiny-eye keeps all three signals in one place and one format:
 
 - **One process.** Ingest, storage maintenance and queries run in the same binary.
 - **Open files.** Every row ends up in Parquet, tracked by a [DuckLake](https://ducklake.select/)
-  catalog. DuckDB (embedded, version 2.0.1) reads them. You can inspect the files with any
+  catalog. Embedded DuckDB reads them. You can inspect the files with any
   Parquet tool.
 - **One query language.** TQS is plain JSON with a fixed schema. People, dashboards, the web UI
   and AI agents all write the same documents, and the server validates them before it runs them.
 
 ## What it does today
 
-- **Ingest** Prometheus remote-write 1.0, OTLP/HTTP (protobuf and JSON, metrics, traces and logs)
-  and Loki push (JSON).
+- **Ingest** Prometheus remote-write 1.0, OTLP over HTTP (protobuf and JSON) and gRPC (metrics,
+  traces and logs), and Loki push (JSON).
 - **Store** rows in a write-ahead log first, then flush them as Parquet every 60 s or 64 MB
-  (both configurable). A coordinator records the files in DuckLake, compacts each hour and
-  applies retention.
+  (both configurable). A background loop records the files in DuckLake, compacts each hour
+  and applies retention.
 - **Query** with TQS: metric time series and tables, span and log aggregates, trace search,
   trace waterfall, log search and log patterns.
 - **Dashboards** are YAML files in git. Each panel is a TQS `query` plus a `ui` block (display,
@@ -56,12 +56,12 @@ with no coordinator. What is not built yet is in
 ```mermaid
 flowchart LR
   A[Prometheus remote-write] --> I[Ingest]
-  B[OTLP/HTTP] --> I
+  B[OTLP HTTP and gRPC] --> I
   C[Loki push] --> I
   I --> W[WAL + hot tail in RAM]
   W -->|flush| P[Parquet on disk or S3]
   P -->|checkpoint| L[DuckLake catalog]
-  Q[TQS query] --> E[Query engine]
+  Q[UI, HTTP API, AI agents] -->|TQS query| E[Query engine]
   L --> E
   W --> E
   E --> R[JSON result]
@@ -70,7 +70,7 @@ flowchart LR
 A request is acknowledged once its rows are in the write-ahead log and in the in-memory hot
 tail. Queries read the hot tail and the lake together, so new data is visible right away.
 
-## Principles
+## Design principles
 
 **Keep it simple.** Three crates (`tqs`, `engine`, `server`) and one reusable library
 (`mcp-oauth`), one binary, one process. No layer,

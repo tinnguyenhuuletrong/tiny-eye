@@ -197,60 +197,6 @@
   height: auto;
 }
 
-/* Terminal card for the MCP command: dark in both themes. */
-.terminal {
-  border: 1px solid var(--te-border);
-  border-radius: 8px;
-  box-shadow: var(--te-shadow);
-  background: #0a0a0a;
-  color: #ededed;
-  overflow: hidden;
-}
-
-.terminalBar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0.6rem 0.75rem;
-  border-bottom: 1px solid #27272a;
-}
-
-.terminalBar > span {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #3f3f46;
-}
-
-.terminalBar .copy {
-  margin-left: auto;
-}
-
-.terminal pre {
-  margin: 0;
-  padding: 1.25rem;
-  background: transparent;
-  color: inherit;
-  font-size: 0.875rem;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.terminal code {
-  background: transparent;
-  color: inherit;
-  padding: 0;
-}
-
-.prompt {
-  color: #2dd4bf;
-  user-select: none;
-}
-
-.comment {
-  color: #a1a1aa;
-}
-
 .copy {
   font: inherit;
   font-size: 0.75rem;

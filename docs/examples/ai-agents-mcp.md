@@ -4,90 +4,38 @@ description: Connect Claude Code, Cursor, or Claude and ChatGPT connectors (with
 sidebar_position: 4
 ---
 
-tiny-eye is an [MCP](https://modelcontextprotocol.io) server. An AI agent uses it to list your
-metrics and services, write TQS queries, check them, run them, read traces and logs, and save a
-query as a dashboard panel. There are two ways to connect:
+Ask Claude or ChatGPT about your telemetry. tiny-eye is an [MCP](https://modelcontextprotocol.io)
+server: the agent finds your metrics, writes and checks the queries, reads traces and logs, and
+draws the answers in the chat.
 
-| | Transport | For |
-| :--- | :--- | :--- |
-| `POST /mcp` on the node | streamable HTTP | Claude Code, Cursor and the MCP Inspector on your machine; Claude and ChatGPT connectors (web, desktop, mobile) through [OAuth sign-in](#claude-and-chatgpt-connectors) |
-| `tiny-eye mcp --url …` | stdio | clients that only start a local command |
+![Claude.ai with the tiny-eye connector: the shop dashboard, a chart of requests by route, the slowest failed checkout's waterfall, error logs](../assets/claude-connector.gif)
+
+## Pick your client
+
+| Client | Setup | Sign-in | Charts in the chat |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** (terminal) | [one command](#claude-code) | none on your machine | no, text answers |
+| **Cursor, Claude Desktop, others** | [a JSON snippet](#cursor-claude-desktop-and-other-clients) | none on your machine | where the client supports MCP Apps |
+| **Claude.ai, ChatGPT** (web, desktop, mobile) | [4 steps](#claude-and-chatgpt-connectors): HTTPS, password, config, add | your account, in the browser | yes |
 
 ```mermaid
 flowchart LR
-  A[Claude or ChatGPT connector] -->|HTTPS + OAuth| P[TLS proxy]
-  P --> N[tiny-eye node :7070 /mcp]
-  C[Claude Code, Cursor] -->|HTTP| N
-  D[MCP client] -->|stdio| B[tiny-eye mcp] -->|HTTP| N
+  L[Claude Code · Cursor] -->|http://127.0.0.1:7070/mcp| N[tiny-eye node]
+  W[Claude.ai · ChatGPT] -->|https + sign-in| P[HTTPS proxy or tunnel] --> N
 ```
 
-Both serve the same tools, generated from `api/openapi.yaml`. Each tool runs an API operation,
-so an agent gets exactly the API's validation, problem codes and auth scope.
+## Claude Code
 
-## Tools
-
-| Tool | Scope | Use |
-| :--- | :--- | :--- |
-| `discover_telemetry_catalog` | query | Metric names with label keys and sample values, services, span names, log volume (last 24 h, bounded). |
-| `search_logs` | query | Log lines, newest first, by text, service, minimum severity and trace id. |
-| `get_trace_waterfall` | query | Every span of one trace, ordered and indented, with self time. |
-| `validate_tqs` | query | Check a TQS document; every problem with a code and JSON path. |
-| `run_tqs` | query | Run a TQS document of any kind. |
-| `list_dashboards`, `get_dashboard` | query | The dashboards and their panels: working TQS documents for this node's data. |
-| `save_panel` | admin | Save a query as a panel (replaces the panel with the same id, or appends; creates the dashboard). Rewrites the dashboard's YAML file: commit it. |
-
-A token sees only the tools its scopes allow: a `query` token has no `save_panel`. The generated
-reference with every input field is [MCP tools](../reference/mcp-tools.md); the exact
-`tools/list` result is `schema/generated/mcp-tools.json`.
-
-The server also teaches the language. Its `initialize` answer carries a primer (how to work, the
-document shapes, OTLP severity numbers), and it offers resources an agent can read:
-
-| Resource | Content |
-| :--- | :--- |
-| `tiny-eye://docs/query-cookbook` | 20 recipes, each next to its PromQL |
-| `tiny-eye://docs/tqs-reference` | the whole language |
-| `tiny-eye://dashboards/<id>` | each dashboard, as examples that work on this data |
-| `ui://tiny-eye/view.html` | the chart view below (`text/html;profile=mcp-app`) |
-
-## Charts in the chat
-
-In a host that supports [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) (Claude on
-the web and desktop, ChatGPT, VS Code), tiny-eye's results are drawn, not only described. The
-host shows tiny-eye's view, a small page, under the answer:
-
-| Tool | Drawn as |
-| :--- | :--- |
-| `run_tqs` | the result the way the web UI draws it: a chart for `timeseries`, a value with a sparkline or a table for the aggregate kinds, log lines, trace lists, a waterfall for `trace` |
-| `get_trace_waterfall` | the trace's waterfall |
-| `search_logs` | the log lines, each with a link to its trace (where the host lets the view call tools) |
-| `get_dashboard` | the whole dashboard, with a time range picker and Refresh |
-
-The view is the web UI's own panel code, built into one page (`ui/mcp-app.html`, `make ui`)
-and served from the binary. The host runs it in a sandbox with no network access. When the view
-needs more data (each panel of a dashboard, the trace behind a log line), it asks the host to
-call a tiny-eye tool, with the same sign-in and scopes as the agent. A host that does not allow
-that shows the dashboard's panel list instead. Hosts without MCP Apps ignore the view and work
-as before, and the model always gets the same text answer.
-
-The tools that have a view mark it with `_meta.ui.resourceUri`. Their results also carry the answer as `structuredContent` for the
-view. Which tools have a view is `app: true` in `api/openapi.yaml`.
-
-## Connect a client on your machine
-
-Start a node (`make run`, or `make demo` for the demo shop). Its startup banner prints the
-commands below with your paths.
-
-### Claude Code
+With a node running (`./tiny-eye`, `make run` or `make demo`):
 
 ```bash
 claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp
 ```
 
-Check it with `claude mcp list`, then ask a question in a Claude Code session. With static tokens
-on the node, add `--header "Authorization: Bearer $TINY_EYE_QUERY_TOKEN"`.
+Check it with `claude mcp list`, then ask a question. If the node has static tokens, add
+`--header "Authorization: Bearer $TINY_EYE_QUERY_TOKEN"`.
 
-### Cursor, Claude Desktop and other clients
+## Cursor, Claude Desktop and other clients
 
 Clients that speak streamable HTTP take the URL:
 
@@ -108,25 +56,23 @@ Clients that only start a command use the stdio bridge, with an absolute path to
 }
 ```
 
-With static tokens, give the bridge the *name* of the variable holding one with `--token-env`
-(the token then never appears on a command line):
-
-```json
-"args": ["mcp", "--url", "http://127.0.0.1:7070", "--token-env", "TINY_EYE_QUERY_TOKEN"],
-"env": { "TINY_EYE_QUERY_TOKEN": "your-token" }
-```
+With static tokens, add `"--token-env", "TINY_EYE_QUERY_TOKEN"` to `args` and the token to `env`
+(the token then never appears on a command line).
 
 `/mcp` accepts browser requests only from a loopback origin or from `server.public_url`, so a web
 page you visit cannot drive your local node.
 
 ## Claude and ChatGPT connectors
 
-Claude (web, desktop and mobile) and ChatGPT add remote MCP servers as *connectors*. They reach
-your node over the internet, so it needs HTTPS and a sign-in. tiny-eye has both pieces built in
-except TLS: it is an OAuth 2.1 server for its own `/mcp`, with accounts in its configuration. No
-external identity provider is needed.
+A connector reaches your node over the internet, so the node needs HTTPS and a sign-in. Sign-in
+is built in: tiny-eye checks accounts from its own config, with no identity provider to set up.
 
-**1. Put the node behind HTTPS.** Any TLS proxy works. With [Caddy](https://caddyserver.com):
+```mermaid
+flowchart LR
+  A[1. HTTPS URL] --> B[2. Hash a password] --> C[3. Config: URL + account] --> D[4. Add the connector] --> E[Sign in once, ask away]
+```
+
+**1. Get an HTTPS URL.** On a server, any TLS proxy, for example [Caddy](https://caddyserver.com):
 
 ```text
 tiny-eye.example.com {
@@ -134,25 +80,29 @@ tiny-eye.example.com {
 }
 ```
 
-To try it from a laptop, a tunnel gives you an HTTPS URL: `cloudflared tunnel --url
-http://127.0.0.1:7070`.
-
-**2. Hash a password.** The configuration holds only an Argon2id hash with a random salt:
+To try it from a laptop, a tunnel prints an HTTPS URL:
 
 ```bash
-tiny-eye hash-password
-# password: ********
-# again: ********
-# $argon2id$v=19$m=19456,t=2,p=1$MRMK0p2tN8s1lRY87vZRPQ$o2He3NN7cdp/HGVvwyVfU4STMeUlPFBMBlBhFBJM534
+cloudflared tunnel --url http://127.0.0.1:7070    # prints https://<random>.trycloudflare.com
 ```
 
-Use at least 12 characters; a few words are easy to type and hard to guess.
+A quick tunnel gets a new URL every time it starts; put the current one in step 3.
 
-**3. Configure the node** with its public URL and the accounts that may sign in:
+**2. Hash a password** (at least 12 characters). The config stores only a salted Argon2id hash:
+
+```bash
+~/.tiny-eye/tiny-eye hash-password            # installed binary; from a clone: cargo run -- hash-password
+docker run --rm -it ghcr.io/tinnguyenhuuletrong/tiny-eye hash-password   # with Docker
+# password: ********
+# again: ********
+# $argon2id$v=19$m=19456,t=2,p=1$MRMK0p2tN8s1lRY87vZRPQ$o2He3NN7…
+```
+
+**3. Configure the node** (`tiny-eye.yaml`, started with `./tiny-eye --config tiny-eye.yaml`):
 
 ```yaml
 server:
-  public_url: https://tiny-eye.example.com
+  public_url: https://tiny-eye.example.com          # the URL from step 1
 auth:
   oauth:
     accounts:
@@ -161,26 +111,33 @@ auth:
         scopes: [query, admin]     # admin lets the agent save panels; leave it out for read-only
   tokens:
     - { token_env: TINY_EYE_INGEST_TOKEN, scopes: [ingest] }   # for your collectors
+    - { token_env: TINY_EYE_ADMIN_TOKEN, scopes: [admin] }     # paste into the web UI's token prompt
 ```
 
-Once accounts exist, auth is on: every API call needs a token, so give your collectors and
-dashboards static tokens as in [Security](../deep-dive/security.md). OAuth sign-ins get `query`
-and `admin` only, never `ingest`.
+:::warning[Accounts turn auth on]
+With an account in the config, every API call needs a token: the web UI asks for one, and your
+collectors need the ingest token. Set both variables before starting the node. Connectors never
+get `ingest`.
+:::
 
-**4. Add the connector** with the URL `https://tiny-eye.example.com/mcp`:
+**4. Add the connector** with the URL `https://tiny-eye.example.com/mcp` and the default
+settings:
 
-- **Claude**: Customize → Connectors (claude.ai/plugins) → Add custom connector. Keep the sign-in
-  method OAuth; either OAuth client works ("Claude's OAuth client (CIMD)", the default, or
-  dynamic registration).
-- **ChatGPT**: Settings → Apps & Connectors → Advanced → Developer mode, then Create (connector
-  URL, authentication OAuth).
-- **Claude Code**: `claude mcp add --transport http tiny-eye https://tiny-eye.example.com/mcp`,
-  then `/mcp` in a session to sign in.
+| Client | Where |
+| :--- | :--- |
+| Claude | Customize → Connectors → Add custom connector |
+| ChatGPT | Settings → Apps & Connectors → Advanced → Developer mode, then Create (authentication: OAuth) |
+| Claude Code | `claude mcp add --transport http tiny-eye https://tiny-eye.example.com/mcp`, then `/mcp` to sign in |
 
-The client finds everything else itself. Its first call gets `401` with a pointer to the
-metadata. The client identifies itself (Claude by the URL of its published metadata document,
-others by registering) and opens tiny-eye's sign-in page. You sign in and allow
-access. The client then holds tokens that it refreshes on its own.
+The client opens tiny-eye's sign-in page. Sign in, allow access, and the client stays signed in
+for 30 days, refreshing its tokens itself.
+
+<details>
+<summary>How the sign-in works, and what it guarantees</summary>
+
+tiny-eye is an OAuth 2.1 server for its own `/mcp`. The client discovers it from the first `401`,
+identifies itself (Claude by the URL of its published metadata document, others by registering),
+and gets tokens through your browser:
 
 ```mermaid
 sequenceDiagram
@@ -199,39 +156,56 @@ sequenceDiagram
   C->>N: POST /mcp, Authorization: Bearer …
 ```
 
-What the sign-in guarantees:
+- **The password stays on the page.** The connector only gets tokens, limited to the account's
+  scopes.
+- **Codes go only to registered addresses** (`https`, `http` on localhost, or an app scheme). Any
+  other address gets an error page, never a redirect.
+- **A stolen code is useless** without the PKCE verifier, and it works once, within a minute.
+- **Each refresh token works once.** A reused one means it leaked: the whole sign-in is revoked.
+- **Guessing is slow.** Five failures lock the account for 15 minutes (`auth.oauth.lockout`;
+  it can also keep you out, so don't publish the account name).
+- **Tokens are stored as hashes** in `auth.oauth.store` (mode 0600), so connectors stay signed in
+  across restarts.
 
-- **The password stays on the page.** The connector never sees it. It only gets tokens, scoped
-  to the account's scopes.
-- **Only registered addresses get codes.** A code goes only to a redirect URI the client
-  registered: `https`, `http` on localhost, or an app scheme. A sign-in link with any other
-  address shows an error page instead of redirecting.
-- **A stolen code is useless.** Without the PKCE verifier it cannot be exchanged, and it works
-  once within a minute.
-- **Each refresh token works once.** Every use returns a new one. If an old one comes back, it
-  has leaked: the whole sign-in is revoked and the client must sign in again. A sign-in lasts
-  30 days (`auth.oauth.refresh_token_ttl`); refreshing does not extend it.
-- **Guessing is slow.** An unknown account name fails exactly like a wrong password and takes
-  the same time. Each attempt counts before its password is checked, and five failures in a row
-  lock that account for 15 minutes. This lock can also keep the owner out for those 15
-  minutes, so don't publish your account name.
-- **Tokens are kept as hashes.** Registered clients and refresh tokens persist as SHA-256
-  hashes in `auth.oauth.store` (mode 0600), so connectors stay signed in across restarts.
-  Access tokens live in memory, so after a restart clients refresh.
+To sign everyone out, stop the node, delete the store file and start it again. To sign one
+person out, change their password (or delete their account) and restart: their connectors must
+sign in again within the hour. Details: [Security](../deep-dive/security.md).
 
-To sign everyone out, stop the node, delete the store file and start it again. To remove a
-person, delete their account and restart: their refresh tokens then stop working.
+</details>
 
-## Example prompts
+## Try these prompts
 
 With the [demo shop](demo-shop.md) running for a few minutes:
 
+- "Show me the shop dashboard."
 - "Which route of shop-api has the worst p99 latency right now, and why?"
 - "Find the slowest failed checkout in the last 15 minutes and show me its spans."
 - "What are the most common error log patterns, and which service do they come from?"
-- "Compare card authorization latency for ok, declined and timeout outcomes."
 
 On your own data, start broad: "What services and metrics do you see?", then narrow down.
+
+## What the agent gets
+
+| Tool | Scope | Use | Drawn in the chat |
+| :--- | :--- | :--- | :--- |
+| `discover_telemetry_catalog` | query | Metric names with labels, services, span names, log volume (last 24 h) | |
+| `run_tqs` | query | Run any TQS query | chart, stat, table, logs, traces or waterfall |
+| `validate_tqs` | query | Check a query; every problem with its JSON path | |
+| `get_trace_waterfall` | query | Every span of one trace, ordered and indented | waterfall |
+| `search_logs` | query | Log lines by text, service, severity, trace id | log lines, each opening its trace |
+| `list_dashboards`, `get_dashboard` | query | Dashboards and their panels, as working queries | the whole dashboard, with a time range picker |
+| `save_panel` | admin | Save a query as a dashboard panel (rewrites the YAML file: commit it) | |
+
+A token or account sees only the tools its scopes allow. The server also teaches the query
+language: its `initialize` answer carries a primer, and it offers the
+[query cookbook](query-cookbook.md), the [TQS reference](../deep-dive/tqs-reference.md) and
+every dashboard as resources. Every input field: [MCP tools](../reference/mcp-tools.md).
+
+**Charts in the chat** come from [MCP Apps](https://github.com/modelcontextprotocol/ext-apps):
+the host shows a small page from tiny-eye (the web UI's own panels) under the answer. It has no
+network access; for more data, such as a dashboard's panels, it asks the host to call a tiny-eye
+tool, with your sign-in. Hosts without MCP Apps show the text answer only, which the model always
+gets anyway.
 
 ## How an agent works with the tools
 
