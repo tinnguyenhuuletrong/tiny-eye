@@ -31,8 +31,8 @@ curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/i
 cd ~/.tiny-eye && ./tiny-eye     # web UI at http://127.0.0.1:7070
 ```
 
-Prebuilt for Linux (x86_64, arm64) and macOS (Apple silicon), with the web UI inside. Or use the
-container image:
+Prebuilt for Linux (x86_64, arm64) and macOS (Apple silicon), with the web UI inside; update
+later with `~/.tiny-eye/tiny-eye update`. Or use the container image:
 
 ```bash
 docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye

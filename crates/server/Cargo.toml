@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 default-run = "tiny-eye"
 
@@ -39,6 +40,11 @@ tower.workspace = true
 rpassword = "7"
 ureq.workspace = true
 flate2.workspace = true
+# tiny-eye update: find, download, check and unpack a release
+reqwest.workspace = true
+sha2.workspace = true
+tar.workspace = true
+semver.workspace = true
 rand.workspace = true
 # used by the tiny-eye-bench and tiny-eye-fleet binaries
 tempfile.workspace = true
@@ -48,7 +54,6 @@ duckdb.workspace = true
 [dev-dependencies]
 base64.workspace = true
 form_urlencoded.workspace = true
-sha2.workspace = true
 jsonschema = { version = "0.65", default-features = false }
 serde_norway.workspace = true
 

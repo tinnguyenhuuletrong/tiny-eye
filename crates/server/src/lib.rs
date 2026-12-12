@@ -6,6 +6,7 @@ pub mod handlers;
 pub mod mcp;
 pub mod receivers;
 pub mod schemas;
+pub mod update;
 pub mod web;
 
 #[allow(clippy::all)]

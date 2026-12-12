@@ -223,6 +223,10 @@ The catalog references data files by URL, so the catalog and the objects must ma
 
 ## Upgrades
 
+A release install updates itself: `tiny-eye update` (or `--to <tag>`), then restart the node; see
+[Installation](../getting-started/installation.mdx#update). Containers pull the new image. What
+changes between versions is in the [changelog](https://github.com/tinnguyenhuuletrong/tiny-eye/blob/main/CHANGELOG.md).
+
 - **DuckDB is pinned.** The `duckdb` crate is pinned to an exact version (DuckDB v2.0.1) and the extensions must match that version and platform. A DuckDB upgrade moves the crate, the extensions (`make tools` downloads the new version into a new versioned directory) and the DuckLake catalog format together; test it on a copy of the catalog first.
 - **Object layout.** Objects live under `<node.region>/<node.id>/` of `storage.url` since the fleet was added. Data written by earlier builds (objects at the root, envelopes under `commits/<region>/`) is not read and not migrated, and a newer build refuses to start on a catalog written that way (see [Troubleshooting](#troubleshooting)). Start with an empty data directory, and keep the old build if you still need to read the old data. Changing `node.region` or `node.id` of an existing node has the same effect.
 - **Envelope format.** Envelopes carry `format: 1`. A binary refuses an envelope with another format and names both, so a newer envelope left in `commits/` stops checkpointing instead of being misread.
