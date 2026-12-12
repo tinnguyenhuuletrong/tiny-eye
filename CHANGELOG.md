@@ -7,17 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
+### Changed
 
-- `tiny-eye update [--to <tag>]`: a release install replaces itself with the newest release (a
-  pre-release while there is no full one) or the given tag. It checks the tarball against
-  `SHA256SUMS`, starts the new binary before swapping anything, and keeps data and dashboards;
-  containers and source builds are told what to do instead.
-
-### Fixed
-
-- Release workflow: macOS builds on `macos-15` (still for macOS 11+), and the container image is
-  made from the natively built Linux tarballs instead of compiling arm64 under emulation.
+- One config folder, in git. Without `--config` the node uses `~/.tiny-eye/tiny-eye.yaml`; the
+  first start writes it (comments only), the example dashboards and `git init`. Every dashboard
+  save (web, API, MCP) is a commit, and hand edits are committed at the next start. No git, or a
+  folder inside another repository: no history, and the node says so.
+- Relative paths in the config are relative to the config file, not to the working directory.
+  The examples keep their data beside their config (`examples/demo/data`, `config/data`).
+- The container runs with `--config /data/tiny-eye.yaml`: the `/data` volume is the config
+  folder (dashboards included, git in the image). The path environment variables are gone.
+- Release tarballs no longer carry `dashboards/`: the binary writes them on its first start.
 
 ## [0.1.0-beta.1] - 2026-12-12
 
@@ -27,6 +27,10 @@ the configuration and the storage layout may still change before 1.0.0
 
 ### Added
 
+- `tiny-eye update [--to <tag>]`: a release install replaces itself with the newest release (a
+  pre-release while there is no full one) or the given tag. It checks the tarball against
+  `SHA256SUMS`, starts the new binary before swapping anything, and keeps data and dashboards;
+  containers and source builds are told what to do instead.
 - Claude.ai and ChatGPT connectors draw answers in the chat (MCP Apps): `run_tqs`,
   `get_trace_waterfall`, `search_logs` and `get_dashboard` results open one view compiled into the
   binary (`ui://tiny-eye/view.html`): charts, stats, tables, waterfalls, log lines and whole

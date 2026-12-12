@@ -20,7 +20,10 @@ DuckLake catalog → queried with TQS 3 (closed JSON schema compiled to DuckDB S
    Change the definition, rebuild; the compiler points at whatever must follow.
 3. **Configuration-driven.** Behaviour (sizes, intervals, durability, retention, storage,
    auth) comes from config, not constants in code.
-4. **Proven, not claimed.** Every semantic rule has a test that can fail: TQS against
+4. **One folder, in git.** Config and dashboards live in one git-tracked folder; every change
+   is a commit. Only hashes of secrets go in it.
+5. **Flat access.** `ingest` for apps, `query` for agents, `admin` for people. No roles.
+6. **Proven, not claimed.** Every semantic rule has a test that can fail: TQS against
    Prometheus point by point (`make conformance`, with a mutation check), storage
    assumptions in `crates/engine/tests/poc.rs`, the whole binary in `make e2e`, numbers in
    `make bench`. Results land in `docs/deep-dive/evidence/`.

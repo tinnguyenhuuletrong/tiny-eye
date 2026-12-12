@@ -28,7 +28,7 @@ disk or S3 and answers queries that return the same points as Prometheus.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh
-cd ~/.tiny-eye && ./tiny-eye     # web UI at http://127.0.0.1:7070
+~/.tiny-eye/tiny-eye            # web UI at http://127.0.0.1:7070
 ```
 
 Prebuilt for Linux (x86_64, arm64) and macOS (Apple silicon), with the web UI inside; update

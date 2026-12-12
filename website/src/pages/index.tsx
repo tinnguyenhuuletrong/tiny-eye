@@ -89,7 +89,7 @@ function Feature(props: { eyebrow: string; title: string; to: string; link: stri
 export default function Home(): ReactNode {
   const { organizationName, projectName, tagline } = useDocusaurusContext().siteConfig;
   const repoUrl = `https://github.com/${organizationName}/${projectName}`;
-  const tryIt = `${INSTALL} && cd ~/.tiny-eye && ./tiny-eye`;
+  const tryIt = `${INSTALL} && ~/.tiny-eye/tiny-eye`;
   return (
     <Layout title="Observability in one binary" description={tagline}>
       <main className={styles.page}>

@@ -77,7 +77,7 @@ calls arrive as separate traces (no `claude_code.interaction` root span).
 | `agent.ts` | The machine agent (Bun, TypeScript). OTLP/HTTP JSON, no runtime dependencies, macOS and Linux. `MACHINE_NAME`, `MACHINE_INTERVAL`, `MACHINE_TOP`, `MACHINE_PROCESSES=user` |
 | `CLAUDE.md` | The assistant's contract: what runs where, the metric table, query examples, dashboard format, and rules for acting on the machine (no `sudo`, only the user's own processes) |
 | `.mcp.json`, `tiny-eye-mcp.sh` | Starts `tiny-eye mcp` against the local node; `.claude/settings.json` enables it without a prompt |
-| `tiny-eye.yaml` | Data under `./data/machine`; dashboards from `examples/machine/dashboards` |
+| `tiny-eye.yaml` | Data under `examples/machine/data`; dashboards from `examples/machine/dashboards` |
 | `runaway-job.sh` | A process named `runaway-job` that pins one core (`make machine-hog`) |
 
 The metrics follow the OpenTelemetry system conventions after tiny-eye's name translation:

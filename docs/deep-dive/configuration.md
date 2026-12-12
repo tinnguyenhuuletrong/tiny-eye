@@ -14,7 +14,7 @@ flowchart LR
 ```
 
 1. **Embedded defaults.** `config/default.yaml` is compiled into the binary.
-2. **File.** `tiny-eye --config <file.yaml>` merges a file over the defaults. Maps merge key by key; any other value (scalar or list) replaces the default. The file needs only the keys you change.
+2. **File.** `~/.tiny-eye/tiny-eye.yaml`, or the file given with `--config <file.yaml>`, merges over the defaults; the first start writes it if it is missing ([the config folder](../getting-started/installation.mdx#the-config-folder)). Relative paths in any layer are relative to the file's folder. Maps merge key by key; any other value (scalar or list) replaces the default. The file needs only the keys you change.
 3. **Environment.** Each `TINY_EYE__<SECTION>__<KEY>=<value>` variable sets one key. Path segments are separated by `__` and lowercased: `TINY_EYE__INGEST__FLUSH_INTERVAL=5s` sets `ingest.flush_interval`. The value is parsed as YAML, so numbers, booleans and lists keep their type (`TINY_EYE__AUTH__TOKENS='[{token_env: T, scopes: [query]}]'`).
 
 ### Unknown keys are refused
@@ -181,8 +181,9 @@ Relative paths are relative to the process's working directory.
 | File | Purpose |
 | :--- | :--- |
 | `config/default.yaml` | Every default; embedded. |
-| `config/dev.yaml` | Local development (`make run`): extensions from `.tools/duckdb_ext`, `flush_interval: 10s`, `checkpoint_interval: 2s`, `hot_grace: 5s`. |
-| `examples/demo/tiny-eye.yaml` | The demo (`make demo`): data under `./data/demo`, the demo dashboards. |
+| `config/starter.yaml` | What a first start writes into an empty folder: comments only. |
+| `config/dev.yaml` | Local development (`make run`): extensions from `.tools/duckdb_ext`, the repository's dashboards, data under `config/data`, `flush_interval: 10s`, `checkpoint_interval: 2s`, `hot_grace: 5s`. |
+| `examples/demo/tiny-eye.yaml` | The demo (`make demo`): data under `examples/demo/data`, the demo dashboards. |
 
 ## Effective configuration
 

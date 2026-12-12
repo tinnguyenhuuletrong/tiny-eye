@@ -190,7 +190,7 @@ async fn persist(
     next: impl FnOnce(Option<&engine::dashboards::Dashboard>) -> engine::dashboards::Dashboard + Send + 'static,
 ) -> Response {
     let dir = st.node.cfg.dashboards.dir.clone();
-    let (ds, node) = (st.dashboards.clone(), st.node.clone());
+    let (ds, node, repo) = (st.dashboards.clone(), st.node.clone(), st.repo.clone());
     let saved = tokio::task::spawn_blocking(move || -> Result<(engine::dashboards::Dashboard, std::path::PathBuf), SaveError> {
         let mut ds = ds.write().unwrap_or_else(|e| e.into_inner());
         // Not loaded at start: its file may have appeared since; build on it, never over it.
@@ -205,6 +205,12 @@ async fn persist(
             None => ds.push(d.clone()),
         }
         node.set_materialized(engine::dashboards::materialized(&ds));
+        // The file is saved either way; a failed commit only costs this change its history.
+        if let Some(r) = repo
+            && let Err(e) = r.commit(&[&path], &format!("dashboard {} saved", d.id))
+        {
+            tracing::warn!(dashboard = %d.id, "committing the dashboard failed: {e:#}");
+        }
         Ok((d, path))
     })
     .await;

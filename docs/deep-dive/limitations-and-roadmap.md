@@ -118,10 +118,54 @@ The spec (§16) lists 20 questions with proposed defaults. tiny-eye uses the pro
 
 A short, ordered view of what is next, based on the gaps above:
 
-1. **Beyond the fleet.** `replicated` durability; a read-only laptop node with a read-only storage key. The fleet replaced the spec's cluster roles, lease and hot-tail RPC.
-2. **Alerts and materialized panels (M4).** Evaluator with Alertmanager v2; the [partials design for materialized panels](#materialized-panels) fed from ingest envelopes into `view_partials`, read by both panels and alert rules (phase 1, stored panel points, is built).
-3. **Operability.** Missing self-metrics, `bytes_scanned`, licence checks in CI, signed and notarized release binaries (and builds for Intel macOS and Windows).
-4. **Multi-region (M5):** separate buckets per region and residency.
+1. **The config folder, in git** ([below](#the-config-folder-in-git)): config and dashboards in
+   one git repository, edited from the web; tokens and passwords set in the web and stored as
+   hashes.
+2. **Beyond the fleet.** `replicated` durability; a read-only laptop node with a read-only storage key. The fleet replaced the spec's cluster roles, lease and hot-tail RPC.
+3. **Alerts and materialized panels (M4).** Evaluator with Alertmanager v2; the [partials design for materialized panels](#materialized-panels) fed from ingest envelopes into `view_partials`, read by both panels and alert rules (phase 1, stored panel points, is built).
+4. **Operability.** Missing self-metrics, `bytes_scanned`, licence checks in CI, signed and notarized release binaries (and builds for Intel macOS and Windows).
+5. **Multi-region (M5):** separate buckets per region and residency.
+
+### The config folder, in git
+
+One folder holds everything people write, and git keeps its history:
+
+```
+~/.tiny-eye/                 ← the folder (default; --config <file> picks another)
+  tiny-eye.yaml        ✅ git   written on first start; paths in it are relative to it
+  dashboards/          ✅ git
+  data/                ❌       objects, catalog, write-ahead log
+  .gitignore           ✅ git   keeps only the two above
+```
+
+```mermaid
+flowchart LR
+  W[web Settings / dashboards] --> S[server: check, write]
+  C[curl / MCP save_panel] --> S
+  H[hand edit] -->|next start| G
+  S --> G[git commit]
+  G -.later.-> F[other nodes of a fleet pull it]
+```
+
+| Step | What it adds |
+| :--- | :--- |
+| 1. Folder | First start writes `tiny-eye.yaml` and `git init`; paths relative to the file; each dashboard save is a commit; the container image ships git and keeps the folder in its `/data` volume |
+| 2. Settings page | The YAML in an editor checked against `config.schema.json`; save (a commit) and restart in place. `GET`/`PUT /api/v1/config`, `admin` only, no MCP tool |
+| 3. Secrets from the web | Tokens and passwords made in the web, stored as hashes in the YAML; nothing to put in the environment for auth |
+| Later | Push and pull a remote; a fleet shares its config through the repository |
+
+Checked before building (other tools: Prometheus resolves paths against its config file;
+Grafana Git Sync saves dashboards as commits or pull requests; Caddy keeps a config posted to
+its API; Alloy and Flux read config from git). Gaps found, and the answer to each:
+
+| Gap | Answer |
+| :--- | :--- |
+| Secrets the node *sends* (S3 keys, a Postgres password) cannot be hashes | They stay in environment variables (or use an IAM role); only secrets the node *checks* move into the YAML |
+| A fleet cannot share `node.id` (each node needs its own) | When a fleet shares the repository, identity comes from the node, not the shared file |
+| A hand edit and a web save at the same time | A save names the version it edited; a stale one is refused (409), never written over |
+| No auth by default and a node reachable from the network (a container on `0.0.0.0`): the first visitor could set the password | Decided in step 2: web saves only when the node listens on loopback or auth is on, or a one-time setup code printed in the log |
+| No git (a bare container, macOS without developer tools) | Saves still work; history is off and the node says so at start |
+| The folder is inside another repository (a source checkout) | tiny-eye leaves git alone there: it never nests a repository or commits to yours |
 
 The web UI (dashboards, Explore, traces, logs) is built and embedded in the binary. Each version tag publishes prebuilt binaries for Linux (amd64, arm64) and macOS (Apple silicon) with the DuckDB extensions bundled, and the container image ([Installation](../getting-started/installation.mdx)).
 

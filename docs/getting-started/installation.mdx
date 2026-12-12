@@ -18,7 +18,7 @@ This page also covers the configuration layers, where data lives, and how to run
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh
-cd ~/.tiny-eye && ./tiny-eye     # UI at http://127.0.0.1:7070, data in ~/.tiny-eye/data
+~/.tiny-eye/tiny-eye            # UI at http://127.0.0.1:7070, config and data in ~/.tiny-eye
 ```
 
 Prebuilt binaries exist for Linux on x86_64 and arm64 (glibc 2.35 or newer: Debian 12, Ubuntu
@@ -96,7 +96,9 @@ docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data 
 
 `127.0.0.1:` keeps the node on this machine (it starts with auth off); publish the ports on all
 interfaces only once [auth](../deep-dive/security.md) is on. Tags: `:latest` and `:<version>`
-(for example `:0.1.0-beta.1`). Data, catalog and WAL live in the `/data` volume. Configure it with `-e TINY_EYE__SECTION__KEY=value` (see
+(for example `:0.1.0-beta.1`). The `/data` volume is the [config folder](#the-config-folder):
+`tiny-eye.yaml`, `dashboards/` and `data/`, with git inside the image for their history. Edit
+`tiny-eye.yaml` in the volume, or set single keys with `-e TINY_EYE__SECTION__KEY=value` (see
 [Configuration](../deep-dive/configuration.md)). More in
 [Operations](../deep-dive/operations.md#containers).
 
@@ -187,16 +189,32 @@ the download happens once.
 ## Run
 
 ```bash
-cd ~/.tiny-eye && ./tiny-eye                    # installed with the script: built-in defaults
+~/.tiny-eye/tiny-eye                            # config: ~/.tiny-eye/tiny-eye.yaml
+tiny-eye --config ~/work/tiny-eye.yaml          # another folder
 make run                                        # from a clone: config/dev.yaml, listens on 127.0.0.1:7070
-tiny-eye --config my.yaml                       # your own config file
-tiny-eye config --config my.yaml                # print the effective config, secrets redacted
+tiny-eye config                                 # print the effective config, secrets redacted
 ```
 
-Without `--config`, the built-in defaults apply: listen on `127.0.0.1:7070`, data under `./data`,
-dashboards from `./dashboards`. Relative paths are relative to the working directory, so start
-the binary from the directory that should hold them (the install directory, or the repository
-root) or use absolute paths.
+### The config folder
+
+A node keeps everything in the folder of its config file: `~/.tiny-eye/tiny-eye.yaml`, or the
+file given with `--config`.
+
+```text
+~/.tiny-eye/
+  tiny-eye.yaml   ✅ git   written on the first start (comments only: every value is a default)
+  dashboards/     ✅ git   the example dashboards, written on the first start
+  data/           ❌       objects, catalog, write-ahead log
+  .gitignore      ✅ git   keeps only the two above
+```
+
+- **Paths in the file are relative to the file**, so the data stays next to its config whichever
+  directory the node starts in.
+- **The folder is a git repository.** The first start runs `git init`; every dashboard saved from
+  the web, the API or MCP is a commit, and edits made by hand are committed at the next start.
+  Push it anywhere you like; tiny-eye never pushes.
+- **No history** when `git` is not installed, or when the folder is inside another repository (a
+  clone of tiny-eye, for example): tiny-eye then leaves git alone and says so at start.
 
 `make run` runs `make tools` and `make build` if needed, then starts the binary with
 `config/dev.yaml`: a 10 s flush interval, a 2 s checkpoint interval, and the DuckDB extensions
@@ -247,7 +265,7 @@ Editors autocomplete and validate config files through the
 
 ## Data directory layout
 
-With the default config, everything lives under `./data` (git-ignored):
+With the default config, everything lives under `data/` in the config folder (git-ignored):
 
 ```text
 data/
@@ -286,7 +304,7 @@ Changing `node.region` or `node.id` of an existing node stops the start the same
 prefix moves.
 :::
 
-`make clean` removes build output, `./data` and `.state`.
+`make clean` removes build output, the clone's data directories and `.state`.
 
 ## Store data on S3 or MinIO
 

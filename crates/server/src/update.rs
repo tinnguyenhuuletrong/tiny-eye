@@ -6,8 +6,8 @@
 //! Before anything is replaced, the archive must hold only plain files and directories, and the new
 //! binary must start and report the expected version. The extensions go in first, next to the old
 //! ones (they are per DuckDB version), and the binary is swapped last by a rename: that is the one
-//! step that commits the update, and a running node keeps its file until it restarts. Data and
-//! dashboards are not touched.
+//! step that commits the update, and a running node keeps its file until it restarts. The config
+//! folder (config, dashboards, data) is not touched.
 //!
 //! The checksum proves the download is the release's file, not who made the release: like
 //! install.sh, this trusts whoever can publish releases on GitHub (or the mirror).
@@ -306,12 +306,6 @@ fn install(exe: &Path, asset: &str, tarball: &[u8], expect: &Expect) -> Result<S
             warn(&format!("could not update {f}"), e);
         }
     }
-    if !dir.join("dashboards").exists()
-        && src.join("dashboards").is_dir()
-        && let Err(e) = std::fs::rename(src.join("dashboards"), dir.join("dashboards"))
-    {
-        warn("could not add the example dashboards", e);
-    }
     Ok(version)
 }
 
@@ -380,7 +374,6 @@ mod tests {
         add("duckdb_ext/v9/new.duckdb_extension", b"new", 0o644);
         add("LICENSE", b"license", 0o644);
         add("README.md", b"readme", 0o644);
-        add("dashboards/self.yaml", b"theirs", 0o644);
         if link {
             let mut h = tar::Header::new_gnu();
             h.set_entry_type(tar::EntryType::Symlink);

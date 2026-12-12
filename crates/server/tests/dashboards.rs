@@ -1,7 +1,7 @@
 //! Dashboards round-trip through the API with the YAML file as the source of truth:
 //! load at start → GET → the UI edits (layout, order) → PUT the new state → the file changes →
-//! GET serves it. Invalid states are refused with problem codes and JSON paths, and nothing is
-//! written.
+//! GET serves it, and the save is a git commit. Invalid states are refused with problem codes and
+//! JSON paths, and nothing is written or committed.
 
 #![allow(clippy::unwrap_used)]
 
@@ -43,7 +43,20 @@ async fn ui_state_round_trips_through_the_yaml_file() {
     let cfg = Config::from_layers(Some(&yaml), &[]).unwrap();
     let dashboards = engine::dashboards::load(&cfg.dashboards.dir).unwrap();
     let node = Node::open(cfg).await.unwrap();
-    let state = server::AppState::new(node, dashboards).unwrap();
+    let mut state = server::AppState::new(node, dashboards).unwrap();
+    let repo = match server::folder::Repo::open(dir.path(), &["dashboards"]) {
+        server::folder::Opened::Repo(r) => r,
+        server::folder::Opened::Off(why) => panic!("{why}"),
+    };
+    repo.commit(&[&dash_dir], "first start of tiny-eye").unwrap();
+    state.repo = Some(std::sync::Arc::new(repo));
+    let git_log = {
+        let dir = dir.path().to_path_buf();
+        move || {
+            let out = std::process::Command::new("git").arg("-C").arg(&dir).args(["log", "--format=%s"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect::<Vec<_>>()
+        }
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/v1/dashboards/shop", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, server::app(state)).await.unwrap() });
@@ -70,6 +83,7 @@ async fn ui_state_round_trips_through_the_yaml_file() {
         let (_, again) = req("GET", &base, None);
         assert_eq!(again, saved, "GET serves what was saved");
         assert_eq!(engine::dashboards::load(dash_dir.to_str().unwrap()).unwrap().len(), 1, "a restart loads the same file");
+        assert_eq!(git_log(), ["dashboard shop saved", "first start of tiny-eye"], "the save is a commit");
 
         // Invalid states: every problem with its path, nothing written.
         let before = std::fs::read_to_string(dash_dir.join("shop.yaml")).unwrap();
@@ -87,6 +101,7 @@ async fn ui_state_round_trips_through_the_yaml_file() {
         renamed["id"] = json!("other");
         assert_eq!(req("PUT", &base, Some(&renamed)).0, 400, "body id must match the URL");
         assert_eq!(std::fs::read_to_string(dash_dir.join("shop.yaml")).unwrap(), before);
+        assert_eq!(git_log().len(), 2, "a refused save commits nothing");
     })
     .await
     .unwrap();
