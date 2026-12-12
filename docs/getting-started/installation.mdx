@@ -213,8 +213,9 @@ file given with `--config`.
 - **The folder is a git repository.** The first start runs `git init`; every dashboard saved from
   the web, the API or MCP is a commit, and edits made by hand are committed at the next start.
   Push it anywhere you like; tiny-eye never pushes.
-- **No history** when `git` is not installed, or when the folder is inside another repository (a
-  clone of tiny-eye, for example): tiny-eye then leaves git alone and says so at start.
+- **No history** when `git` is not installed, when the folder is inside another repository (a
+  clone of tiny-eye, for example), or when it is your home folder: tiny-eye then leaves git alone
+  and says so at start.
 
 `make run` runs `make tools` and `make build` if needed, then starts the binary with
 `config/dev.yaml`: a 10 s flush interval, a 2 s checkpoint interval, and the DuckDB extensions

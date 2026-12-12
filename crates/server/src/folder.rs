@@ -51,13 +51,20 @@ pub enum Opened {
 impl Repo {
     /// `dir` as a repository: `git init` (with a `.gitignore` that keeps only `keep`, names
     /// relative to `dir`) when it is in none; off when git is missing or `dir` lies inside
-    /// another repository, which is left alone.
+    /// another repository, which is left alone. A home folder or `/` is never made a repository.
     pub fn open(dir: &Path, keep: &[&str]) -> Opened {
-        Self::open_with(Path::new("git"), dir, keep)
+        Self::open_with(Path::new("git"), dir, keep, std::env::var_os("HOME").map(PathBuf::from).as_deref())
     }
 
-    fn open_with(git: &Path, dir: &Path, keep: &[&str]) -> Opened {
+    fn open_with(git: &Path, dir: &Path, keep: &[&str], home: Option<&Path>) -> Opened {
         let repo = Repo { dir: dir.to_path_buf(), git: git.to_path_buf(), lock: Mutex::new(()) };
+        let canon = |p: &Path| std::fs::canonicalize(p).ok();
+        if dir.parent().is_none() || home.is_some_and(|h| canon(h) == canon(dir)) {
+            return Opened::Off(format!(
+                "{} holds more than tiny-eye: put the config in a folder of its own for git history",
+                dir.display()
+            ));
+        }
         if repo.run(&["--version"]).is_err() {
             return Opened::Off("git is not installed: saves work, but have no history".into());
         }
@@ -218,10 +225,20 @@ mod tests {
     #[test]
     fn without_git_saves_have_no_history() {
         let d = tempfile::tempdir().unwrap();
-        match Repo::open_with(Path::new("/no/such/git"), d.path(), &[]) {
+        match Repo::open_with(Path::new("/no/such/git"), d.path(), &[], None) {
             Opened::Off(why) => assert!(why.contains("not installed"), "{why}"),
             Opened::Repo(_) => panic!("no git, no repository"),
         }
+    }
+
+    #[test]
+    fn a_home_folder_is_never_made_a_repository() {
+        let d = tempfile::tempdir().unwrap();
+        match Repo::open_with(Path::new("git"), d.path(), &[], Some(d.path())) {
+            Opened::Off(why) => assert!(why.contains("a folder of its own"), "{why}"),
+            Opened::Repo(_) => panic!("~/tiny-eye.yaml must not turn the home folder into a repository"),
+        }
+        assert!(!d.path().join(".git").exists());
     }
 
     #[test]
