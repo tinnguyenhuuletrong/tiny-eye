@@ -24,6 +24,9 @@ Usage:
                                         from stdin)
   tiny-eye config [--config <file.yaml>]
                                         print the effective configuration (secrets redacted)
+  tiny-eye update [--to <tag>]          replace this install with the newest release (or the tag,
+                                        e.g. v0.1.0), checked against its SHA256SUMS; data and
+                                        dashboards are kept. For installs made by install.sh
   tiny-eye schemas [--root <dir>]       write the editor and agent grammars under the repo root
                                         (schema/generated, docs/reference; default root .)
   tiny-eye -h | --help                  print this help
@@ -43,6 +46,7 @@ enum Cmd {
     HashPassword,
     Config { config: Option<PathBuf> },
     Schemas { root: String },
+    Update { to: Option<String> },
 }
 
 /// Parses the arguments after the program name. Every flag takes a value; anything not listed
@@ -58,6 +62,7 @@ fn parse(args: &[String]) -> Result<Cmd> {
         "hash-password" => &[],
         "config" => &["--config"],
         "schemas" => &["--root"],
+        "update" => &["--to"],
         "help" => return Ok(Cmd::Help),
         c => bail!("unknown command {c:?}; run tiny-eye --help"),
     };
@@ -84,6 +89,7 @@ fn parse(args: &[String]) -> Result<Cmd> {
         "config" => Cmd::Config { config },
         "hash-password" => Cmd::HashPassword,
         "schemas" => Cmd::Schemas { root: values.remove("--root").unwrap_or_else(|| ".".into()) },
+        "update" => Cmd::Update { to: values.remove("--to") },
         _ => {
             if let Some(role) = values.remove("--role")
                 && role != "all"
@@ -173,6 +179,12 @@ async fn main() -> Result<()> {
         }
         Cmd::Config { config } => {
             println!("{}", Config::load(config.as_deref())?.redacted_yaml());
+            return Ok(());
+        }
+        Cmd::Update { to } => {
+            let exe = server::update::current_exe()?;
+            let src = server::update::Source::from_env();
+            println!("{}", server::update::run(&exe, env!("CARGO_PKG_VERSION"), to.as_deref(), &src).await?);
             return Ok(());
         }
         Cmd::Run { config } => config,
@@ -278,6 +290,8 @@ mod tests {
         assert_eq!(p("config --config a.yaml"), Cmd::Config { config: Some("a.yaml".into()) });
         assert_eq!(p("schemas"), Cmd::Schemas { root: ".".into() });
         assert_eq!(p("hash-password"), Cmd::HashPassword);
+        assert_eq!(p("update"), Cmd::Update { to: None });
+        assert_eq!(p("update --to v0.2.0"), Cmd::Update { to: Some("v0.2.0".into()) });
     }
 
     #[test]

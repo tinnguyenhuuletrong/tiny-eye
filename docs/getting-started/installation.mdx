@@ -41,9 +41,26 @@ curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/i
 
 `--version` (or `TINY_EYE_VERSION`) picks a release tag; `--dir` (or `TINY_EYE_INSTALL_DIR`) the
 directory, `~/.tiny-eye` by default. The directory must be new, empty or an earlier install: the
-script refuses to write into one that holds other files. Run the script again to upgrade: it replaces the binary and
-the extensions and keeps your dashboards and data. To start `tiny-eye` from anywhere, add the
+script refuses to write into one that holds other files. To start `tiny-eye` from anywhere, add the
 directory to your `PATH` or link the binary (`ln -s ~/.tiny-eye/tiny-eye ~/.local/bin/`).
+
+### Update
+
+```bash
+~/.tiny-eye/tiny-eye update              # the newest release; "up to date" if you have it
+~/.tiny-eye/tiny-eye update --to v0.1.0  # a given release, also to go back
+```
+
+```mermaid
+flowchart LR
+  A[newest release] --> B[download tarball + SHA256SUMS] --> C{checksum ok,<br/>new binary starts?}
+  C -->|yes| D[swap binary + extensions] --> E[restart the node]
+  C -->|no| F[nothing changed]
+```
+
+It keeps your data and dashboards, and a running node keeps working until you restart it.
+Re-running the install script does the same. In Docker, `docker pull` the new image and recreate
+the container; from a source checkout, `git pull && make build`.
 
 A tarball holds:
 

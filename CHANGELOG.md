@@ -7,6 +7,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `tiny-eye update [--to <tag>]`: a release install replaces itself with the newest release (a
+  pre-release while there is no full one) or the given tag. It checks the tarball against
+  `SHA256SUMS`, starts the new binary before swapping anything, and keeps data and dashboards;
+  containers and source builds are told what to do instead.
+
+### Fixed
+
+- Release workflow: macOS builds on `macos-15` (still for macOS 11+), and the container image is
+  made from the natively built Linux tarballs instead of compiling arm64 under emulation.
+
 ## [0.1.0-beta.1] - 2026-12-12
 
 The first release, a beta: a node works end to end and is tested against Prometheus, but APIs,
