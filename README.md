@@ -13,13 +13,14 @@ disk or S3 and answers queries that return the same points as Prometheus.
   <img src="docs/assets/getting-started.gif" alt="Starting tiny-eye and the demo shop, then the web UI: a live dashboard, layout editing, Explore, a trace waterfall and log patterns" width="100%">
 </a>
 
-> **Beta (v0.1.0-beta.1).** A node works end to end and is tested against Prometheus; several
+> **Beta (v0.1.0-beta.2).** A node works end to end and is tested against Prometheus; several
 > nodes can share one bucket as a fleet. APIs, the config and the storage layout may still change
 > before 1.0.0. See [Status](#status).
 
 | | |
 | :--- | :--- |
-| **One binary** | Ingest, storage, queries, a web UI and an MCP server for AI agents. One YAML config. |
+| **One binary** | Ingest, storage, queries, a web UI and an MCP server for AI agents. |
+| **One folder, in git** | Config and dashboards in `~/.tiny-eye`, a git repository: every save is a commit. |
 | **Open storage** | Sorted Parquet on disk or S3, cataloged by DuckLake. DuckDB, Spark or pandas read it as is. |
 | **Prometheus-exact** | Queries are checked point by point against Prometheus: [105/105 cases](docs/deep-dive/evidence/tqs-coverage.md). |
 | **AI-native** | Claude and ChatGPT query it and draw the answers as charts in the chat. |
@@ -32,7 +33,9 @@ curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/i
 ```
 
 Prebuilt for Linux (x86_64, arm64) and macOS (Apple silicon), with the web UI inside; update
-later with `~/.tiny-eye/tiny-eye update`. Or use the container image:
+later with `~/.tiny-eye/tiny-eye update`. The first start writes the config,
+`~/.tiny-eye/tiny-eye.yaml`, and keeps the dashboards and data beside it, all in one git
+repository ([the config folder](docs/getting-started/installation.mdx#the-config-folder)). Or use the container image, with the config folder in the `tiny-eye-data` volume:
 
 ```bash
 docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data ghcr.io/tinnguyenhuuletrong/tiny-eye
@@ -74,7 +77,7 @@ process ([guide](docs/examples/assistant-machine.md)):
 
 A write is queryable as soon as it is acknowledged. Flushes turn it into sorted Parquet,
 compaction and retention run in the same process, and queries read the lake plus the newest rows
-in memory. Dashboards are YAML in git; a panel marked `materialize: true` keeps its computed
+in memory. Dashboards are YAML in git, and every save from the UI is a commit; a panel marked `materialize: true` keeps its computed
 points, so a 6 h panel refreshes in about 37 ms instead of 443 ms
 ([how](docs/deep-dive/materialized-panels.md)). Several nodes can share one bucket and query each
 other's data, with no coordinator ([fleet](docs/examples/run-a-fleet.md)).
@@ -98,12 +101,12 @@ The full docs are at **[tinnguyenhuuletrong.github.io/tiny-eye](https://tinnguye
 **Works today:** Prometheus remote-write 1.0, OTLP metrics, traces and logs over HTTP
 (protobuf and JSON) and gRPC, Loki JSON push; WAL durability with replay; flush, checkpoint, compaction and
 retention; TQS 3 with Prometheus staleness semantics; YAML dashboards with save from the UI and
-materialized panels; the web UI; MCP over HTTP and stdio, with OAuth sign-in for Claude and
+materialized panels; config and dashboards in one git folder, every change a commit; the web UI; MCP over HTTP and stdio, with OAuth sign-in for Claude and
 ChatGPT connectors and charts in the chat (MCP Apps); bearer-token scopes; self-metrics; a fleet of nodes sharing
 one bucket and querying each other's data; prebuilt binaries and a container image on every
 release.
 
-**Not built yet:** separate buckets per region, Loki protobuf push, alerting, a
+**Not built yet:** a settings page to edit the config from the web, separate buckets per region, Loki protobuf push, alerting, a
 Grafana data source, native histograms, span events and links. Full list:
 [Limitations and roadmap](docs/deep-dive/limitations-and-roadmap.md).
 

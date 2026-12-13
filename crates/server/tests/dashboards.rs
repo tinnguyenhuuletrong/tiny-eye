@@ -44,10 +44,7 @@ async fn ui_state_round_trips_through_the_yaml_file() {
     let dashboards = engine::dashboards::load(&cfg.dashboards.dir).unwrap();
     let node = Node::open(cfg).await.unwrap();
     let mut state = server::AppState::new(node, dashboards).unwrap();
-    let repo = match server::folder::Repo::open(dir.path(), &["dashboards"]) {
-        server::folder::Opened::Repo(r) => r,
-        server::folder::Opened::Off(why) => panic!("{why}"),
-    };
+    let repo = server::folder::Repo::open(dir.path()).unwrap();
     repo.commit(&[&dash_dir], "first start of tiny-eye").unwrap();
     state.repo = Some(std::sync::Arc::new(repo));
     let git_log = {

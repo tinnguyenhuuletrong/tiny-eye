@@ -14,8 +14,8 @@ flowchart LR
 ```
 
 1. **Embedded defaults.** `config/default.yaml` is compiled into the binary.
-2. **File.** `~/.tiny-eye/tiny-eye.yaml`, or the file given with `--config <file.yaml>`, merges over the defaults; the first start writes it if it is missing ([the config folder](../getting-started/installation.mdx#the-config-folder)). Relative paths in any layer are relative to the file's folder. Maps merge key by key; any other value (scalar or list) replaces the default. The file needs only the keys you change.
-3. **Environment.** Each `TINY_EYE__<SECTION>__<KEY>=<value>` variable sets one key. Path segments are separated by `__` and lowercased: `TINY_EYE__INGEST__FLUSH_INTERVAL=5s` sets `ingest.flush_interval`. The value is parsed as YAML, so numbers, booleans and lists keep their type (`TINY_EYE__AUTH__TOKENS='[{token_env: T, scopes: [query]}]'`).
+2. **File.** `~/.tiny-eye/tiny-eye.yaml` (`$TINY_EYE_HOME/tiny-eye.yaml` when that is set), or the file given with `--config <file.yaml>`, which must exist, merges over the defaults; the first start writes the default file if it is missing ([the config folder](../getting-started/installation.mdx#the-config-folder)). Relative paths in any layer are relative to the file's folder. Maps merge key by key; any other value (scalar or list) replaces the default. The file needs only the keys you change.
+3. **Environment.** Each `TINY_EYE__<SECTION>__<KEY>=<value>` variable sets one key. Path segments are separated by `__` and lowercased: `TINY_EYE__INGEST__FLUSH_INTERVAL=5s` sets `ingest.flush_interval`. A key whose value is a string takes the variable as it is; any other value is parsed as YAML, so numbers, booleans and lists keep their type (`TINY_EYE__AUTH__TOKENS='[{token_env: T, scopes: [query]}]'`).
 
 ### Unknown keys are refused
 
@@ -69,8 +69,8 @@ Durations use the same grammar as TQS durations. Zero (`0s`) is accepted only fo
 | `storage.url` | string | `./data/objects` | Root of the object store: a relative or absolute path, `file:///abs/dir`, or `s3://bucket/prefix`. The node writes under `<node.region>/<node.id>/` of it; nodes of a [fleet](../examples/run-a-fleet.md) share one root. |
 | `storage.s3.endpoint` | string | `""` | Empty for AWS; for example `http://127.0.0.1:19000` for MinIO (path-style requests). |
 | `storage.s3.region` | string | `us-east-1` | S3 region. |
-| `storage.s3.access_key_id` | string, secret | `""` | Prefer the env var `TINY_EYE__STORAGE__S3__ACCESS_KEY_ID`. |
-| `storage.s3.secret_access_key` | string, secret | `""` | Prefer the env var `TINY_EYE__STORAGE__S3__SECRET_ACCESS_KEY`. |
+| `storage.s3.access_key_id` | string, secret | `""` | Only from the env var `TINY_EYE__STORAGE__S3__ACCESS_KEY_ID`: a config file that sets it is refused. |
+| `storage.s3.secret_access_key` | string, secret | `""` | Only from the env var `TINY_EYE__STORAGE__S3__SECRET_ACCESS_KEY`: a config file that sets it is refused. |
 | `storage.s3.allow_http` | bool | `false` | Allow plain HTTP to the endpoint. |
 
 The S3 keys apply only when `storage.url` starts with `s3://`. DuckDB reads S3 over TLS unless the endpoint starts with `http://`.
@@ -79,7 +79,7 @@ The S3 keys apply only when `storage.url` starts with `s3://`. DuckDB reads S3 o
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `catalog.url` | string | `./data/catalog.ducklake` | This node's DuckLake catalog: a DuckDB file path or `postgres:<libpq conninfo>`. The parent directory of a file path is created. Every node has its own catalog, also in a fleet. A `postgres:` catalog cannot be used in a fleet: it is refused unless both `fleet.*_interval` are `0s`. |
+| `catalog.url` | string | `./data/catalog.ducklake` | This node's DuckLake catalog: a DuckDB file path or `postgres:<libpq conninfo>`. The parent directory of a file path is created. Every node has its own catalog, also in a fleet. A `postgres:` catalog cannot be used in a fleet: it is refused unless both `fleet.*_interval` are `0s`. A conninfo with a password comes from `TINY_EYE__CATALOG__URL`: a config file that holds one is refused. |
 
 ### `duckdb`
 

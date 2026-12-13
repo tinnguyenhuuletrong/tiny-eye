@@ -92,7 +92,8 @@ available as windows: `$__range` (`to - from`) and `$__interval` (the step).
 ## Validation at load
 
 At start, tiny-eye reads every `.yaml` and `.yml` file in `dashboards.dir` (default
-`./dashboards`; a missing directory means no dashboards). Each dashboard is validated like an API
+`dashboards/` in the [config folder](../getting-started/installation.mdx#the-config-folder); a
+missing directory means no dashboards). Each dashboard is validated like an API
 request: the `id`, a non-empty `title`, the `ui` values, and every panel's TQS document with the
 dashboard's variables applied.
 
@@ -107,7 +108,8 @@ curl -s localhost:7070/api/v1/validate -d @my-panel.json | jq   # every problem,
 curl -s localhost:7070/api/v1/query    -d @my-panel.json | jq   # run it
 ```
 
-Files are read once at start. After you edit a file by hand, restart tiny-eye.
+Files are read once at start. After you edit a file by hand, restart tiny-eye; the restart
+commits your edit.
 
 ## Saving from the UI
 
@@ -129,7 +131,8 @@ The engine then:
    `400` with every problem and its path, and writes nothing.
 3. Writes the YAML to the file that already holds this `id`, or to `<id>.yaml` in
    `dashboards.dir`. The write is atomic (temporary file, then rename).
-4. Serves the new version immediately.
+4. Commits the file to the config folder's git repository (`dashboard <id> saved`).
+5. Serves the new version immediately.
 
 With auth enabled, `PUT` needs a token with the `admin` scope, because it writes a file on the
 server. Reads (`GET /api/v1/dashboards`, `GET /api/v1/dashboards/{id}`) need `query`.
@@ -141,11 +144,22 @@ formatting (inline `{ ... }` maps, blank lines between panels) are not. A file c
 gets a short generated header without a schema line; add one if you want completion.
 :::
 
-## Commit the file
+## History in git
 
-A save changes a file in the dashboards directory on the server. Review it with `git diff` and
-commit it like any other code. If the server's directory is not your working copy, copy the file
-back, or keep the dashboards directory in a checkout that you commit from.
+The config folder is a git repository, so every save from the web UI, the API or MCP is already
+a commit, and an edit made by hand is committed at the next start:
+
+```bash
+git -C ~/.tiny-eye log --oneline
+# 3f1c2ab dashboard checkout saved
+# 9e0d417 changes made outside tiny-eye
+# 51aa0c3 first start of tiny-eye
+```
+
+Go back with `git revert` or `git checkout <commit> -- dashboards/checkout.yaml`, then restart.
+tiny-eye never pushes; add a remote and push the folder wherever you keep code. When the folder
+is inside another repository (a clone of tiny-eye, for example), tiny-eye leaves git alone and
+you commit yourself.
 
 ## A complete example
 

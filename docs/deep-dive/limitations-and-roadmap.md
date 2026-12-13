@@ -135,7 +135,7 @@ One folder holds everything people write, and git keeps its history:
   tiny-eye.yaml        ✅ git   written on first start; paths in it are relative to it
   dashboards/          ✅ git
   data/                ❌       objects, catalog, write-ahead log
-  .gitignore           ✅ git   keeps only the two above
+  .gitignore           ✅ git   data/
 ```
 
 ```mermaid
@@ -149,7 +149,7 @@ flowchart LR
 
 | Step | What it adds |
 | :--- | :--- |
-| 1. Folder | First start writes `tiny-eye.yaml` and `git init`; paths relative to the file; each dashboard save is a commit; the container image ships git and keeps the folder in its `/data` volume |
+| 1. Folder (built, 0.1.0-beta.2) | First start writes `tiny-eye.yaml` and `git init`; paths relative to the file; each dashboard save is a commit; the container image ships git and keeps the folder in its `/data` volume |
 | 2. Settings page | The YAML in an editor checked against `config.schema.json`; save (a commit) and restart in place. `GET`/`PUT /api/v1/config`, `admin` only, no MCP tool |
 | 3. Secrets from the web | Tokens and passwords made in the web, stored as hashes in the YAML; nothing to put in the environment for auth |
 | Later | Push and pull a remote; a fleet shares its config through the repository |

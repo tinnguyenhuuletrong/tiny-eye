@@ -50,7 +50,7 @@ auth:
 export TINY_EYE_INGEST_TOKEN=$(openssl rand -hex 32)
 export TINY_EYE_QUERY_TOKEN=$(openssl rand -hex 32)
 export TINY_EYE_ADMIN_TOKEN=$(openssl rand -hex 32)
-tiny-eye --config prod.yaml
+~/.tiny-eye/tiny-eye          # or --config <file> for another config folder
 ```
 
 If a named variable is not set, the node refuses to start (`auth token env ... is not set`). Tokens are loaded once at start; rotating a token means a restart. The MCP bridge reads its token the same way: `tiny-eye mcp --url ... --token-env TINY_EYE_QUERY_TOKEN`.

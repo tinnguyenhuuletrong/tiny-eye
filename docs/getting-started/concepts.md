@@ -80,10 +80,11 @@ A **panel** is a TQS document plus presentation:
   grid; `h` is the height in rows (1 to 8).
 
 A **dashboard** is a YAML file with an `id`, a `title`, optional `vars` (defaults for every panel's
-variables) and a list of panels. Panels flow over the grid in list order. Dashboards live in git
-under the directory set by `dashboards.dir` (`./dashboards` by default), are validated at start,
-and are served by `GET /api/v1/dashboards/{id}`. `PUT /api/v1/dashboards/{id}` validates a new
-state and writes it back to the file, which stays the source of truth. See
+variables) and a list of panels. Panels flow over the grid in list order. Dashboards live in
+`dashboards/` of the [config folder](installation.mdx#the-config-folder) (`dashboards.dir`), a git
+repository; they are validated at start and served by `GET /api/v1/dashboards/{id}`.
+`PUT /api/v1/dashboards/{id}` validates a new state, writes it back to the file, which stays the
+source of truth, and commits it. See
 [Dashboards as code](../examples/dashboards-as-code.md).
 
 ## Freshness: hot tail and lake
@@ -139,11 +140,11 @@ refused at start with a message that only `--role all` exists. To run several no
 | Path | Contents |
 | --- | --- |
 | `api/` | `openapi.yaml`, the source of truth for the HTTP API, auth scopes and MCP tools; `examples/` has one TQS document per query kind. |
-| `config/` | `default.yaml` (every default, compiled into the binary) and `dev.yaml` (used by `make run`). |
+| `config/` | `default.yaml` (every default, compiled into the binary), `starter.yaml` (the config a first start writes) and `dev.yaml` (used by `make run`). |
 | `crates/tqs` | The TQS model, validator, formula parser and SQL compiler, plus the conformance suite against Prometheus. |
 | `crates/engine` | Storage: WAL, hot tail, flush, checkpoint, compaction, retention, queries, dashboards, config. |
 | `crates/server` | The binary: HTTP handlers, protocol receivers, auth, MCP bridge, embedded web UI, benchmark. |
-| `dashboards/` | Dashboards as YAML (`self.yaml` monitors tiny-eye itself). |
+| `dashboards/` | Example dashboards a first start writes (`self.yaml` monitors tiny-eye itself). |
 | `deploy/` | `docker-compose.yml` for a local MinIO. |
 | `docs/` | This documentation. `deep-dive/evidence/` holds generated test and benchmark reports. |
 | `examples/` | `demo/`: an instrumented Bun and TypeScript shop, a k6 load script, a dashboard and queries. |

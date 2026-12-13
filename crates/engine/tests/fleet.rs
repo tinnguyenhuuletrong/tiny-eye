@@ -1088,7 +1088,7 @@ async fn a_catalog_written_for_another_prefix_fails_clearly() {
         format!(
             "the catalog {}/catalog.ducklake was written for objects under {o}/eu/a/lake/, but this node writes under {o}/eu/b/lake/ \
              (node.region/node.id changed, or data from a build before the fleet layout). Start with an empty data directory (move \
-             ./data aside), or set node.region and node.id back to the values that wrote it.",
+             the data/ folder next to the config aside), or set node.region and node.id back to the values that wrote it.",
             own.display(),
             o = objects.display()
         )

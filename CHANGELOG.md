@@ -7,20 +7,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-13
+
+Config and dashboards move into one folder, `~/.tiny-eye` by default, kept in git. Data from
+0.1.0-beta.1 is not moved: a release install kept it in `data/` of the directory it started in,
+the container at the root of `/data`; move it to `data/` in the config folder.
+
 ### Changed
 
-- One config folder, in git. Without `--config` the node uses `~/.tiny-eye/tiny-eye.yaml`; the
-  first start writes it (comments only), the example dashboards and `git init`. Every dashboard
+- One config folder, in git. Without `--config` the node uses `~/.tiny-eye/tiny-eye.yaml`
+  (`$TINY_EYE_HOME/tiny-eye.yaml` when set); the first start writes it (comments only), the
+  example dashboards and `git init`. A file given with `--config` must exist. Every dashboard
   save (web, API, MCP) is a commit, and hand edits are committed at the next start. No git, or a
   folder inside another repository: no history, and the node says so.
 - Relative paths in the config are relative to the config file, not to the working directory.
   The examples keep their data beside their config (`examples/demo/data`, `config/data`).
-- The container runs with `--config /data/tiny-eye.yaml`: the `/data` volume is the config
+- The container sets `TINY_EYE_HOME=/data`: the `/data` volume is the config
   folder (dashboards included, git in the image). The path environment variables are gone, so
   a volume from 0.1.0-beta.1 keeps its old data at `/data/objects`, `/data/catalog.ducklake`
   and so on, where this version does not look: move them under `/data/data/`.
-- `--config` naming a missing file next to other files fails ("check the path") instead of
-  starting an empty node; a new or empty folder still starts a new config folder.
+- A config file never holds a secret the node sends: the S3 keys and a `catalog.url` password
+  come from `TINY_EYE__*` variables, and a file that sets one is refused at start.
 - Release tarballs no longer carry `dashboards/`: the binary writes them on its first start.
 - No config names the DuckDB extensions: the default finds them next to the binary (release,
   container) or, for a binary built in a clone, in `.tools/duckdb_ext`. The image keeps them
@@ -218,5 +225,6 @@ the configuration and the storage layout may still change before 1.0.0
 - Demo shop exports metrics every 10 s (it fell back to the SDK's 60 s default).
 
 
-[Unreleased]: https://github.com/tinnguyenhuuletrong/tiny-eye/compare/v0.1.0-beta.1...HEAD
+[Unreleased]: https://github.com/tinnguyenhuuletrong/tiny-eye/compare/v0.1.0-beta.2...HEAD
+[0.1.0-beta.2]: https://github.com/tinnguyenhuuletrong/tiny-eye/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/tinnguyenhuuletrong/tiny-eye/releases/tag/v0.1.0-beta.1
