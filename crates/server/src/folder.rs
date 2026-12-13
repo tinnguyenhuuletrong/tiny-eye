@@ -70,20 +70,24 @@ impl Repo {
             }
             Err(_) => {
                 git_in(git, dir, &["init", "-q"]).map_err(|e| format!("git init in {} failed: {e:#}", dir.display()))?;
-                std::fs::write(dir.join(".gitignore"), "data/\n").map_err(|e| format!("writing .gitignore: {e}"))?;
+                if !dir.join(".gitignore").exists() {
+                    std::fs::write(dir.join(".gitignore"), "data/\n").map_err(|e| format!("writing .gitignore: {e}"))?;
+                }
             }
         }
         Ok(Repo { dir: dir.to_path_buf(), lock: Mutex::new(()) })
     }
 
-    /// Commits the changes to `paths` (files or folders, plus `.gitignore`) with `message`.
-    /// Paths outside the folder are skipped. Returns whether there was anything to commit.
+    /// Commits the changes to `paths` (files or folders, plus `.gitignore`) with `message`. Only
+    /// paths inside the folder count: never the folder itself (it would take every file there) or
+    /// a path outside it. Returns whether there was anything to commit.
     pub fn commit(&self, paths: &[&Path], message: &str) -> Result<bool> {
         let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut add: Vec<String> =
-            paths.iter().filter(|p| p.starts_with(&self.dir) && p.exists()).map(|p| p.display().to_string()).collect();
+        let dir = std::fs::canonicalize(&self.dir)?;
+        let inside = |p: &&&Path| std::fs::canonicalize(p).is_ok_and(|p| p.starts_with(&dir) && p != dir);
+        let mut add: Vec<String> = paths.iter().filter(inside).map(|p| p.display().to_string()).collect();
         if add.is_empty() {
-            return Ok(false); // `git add -A` with no path would take the whole folder
+            return Ok(false);
         }
         if self.dir.join(".gitignore").exists() {
             add.push(".gitignore".into());
@@ -211,14 +215,19 @@ mod tests {
     #[test]
     fn only_the_given_paths_inside_the_folder_are_committed() {
         let d = tempfile::tempdir().unwrap();
-        git(d.path(), &["init", "-q"]); // a repository of your own: no .gitignore of ours
+        std::fs::write(d.path().join(".gitignore"), "*.env\n").unwrap();
         std::fs::write(d.path().join("tiny-eye.env"), "TOKEN=secret").unwrap();
+        std::fs::write(d.path().join("notes.txt"), "mine").unwrap();
         std::fs::write(d.path().join("tiny-eye.yaml"), "").unwrap();
         let r = Repo::open(d.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join(".gitignore")).unwrap(), "*.env\n", "your .gitignore stays");
         let other = tempfile::tempdir().unwrap();
-        std::fs::write(other.path().join("x.yaml"), "x").unwrap();
-        assert!(!r.commit(&[&other.path().join("x.yaml")], "outside").unwrap(), "nothing of ours, no commit");
-        assert!(r.commit(&[&d.path().join("tiny-eye.yaml")], "config").unwrap());
-        assert_eq!(git(d.path(), &["ls-files"]), ["tiny-eye.yaml"], "tiny-eye.env stays untracked");
+        std::fs::create_dir_all(other.path().join("boards")).unwrap();
+        std::fs::write(other.path().join("boards/x.yaml"), "x").unwrap();
+        let outside = d.path().join("..").join(other.path().file_name().unwrap()).join("boards");
+        // dashboards.dir `.` (the folder itself) or `../boards` (outside): never added.
+        assert!(!r.commit(&[d.path(), &outside], "nothing of ours").unwrap());
+        assert!(r.commit(&[&d.path().join("tiny-eye.yaml"), d.path(), &outside], "config").unwrap());
+        assert_eq!(git(d.path(), &["ls-files"]), [".gitignore", "tiny-eye.yaml"], "notes.txt and tiny-eye.env stay out");
     }
 }

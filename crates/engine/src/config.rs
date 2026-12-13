@@ -26,10 +26,12 @@ fn exe_dir() -> String {
         .unwrap_or_else(|| ".".into())
 }
 
-/// The config file when `--config` is not given: `~/.tiny-eye/tiny-eye.yaml`.
+/// The config file when `--config` is not given: `tiny-eye.yaml` in `$TINY_EYE_HOME`, else in
+/// `~/.tiny-eye` (the container sets `TINY_EYE_HOME=/data`).
 pub fn default_file() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).context("HOME is not set: pass --config <file.yaml>")?;
-    Ok(PathBuf::from(home).join(".tiny-eye").join("tiny-eye.yaml"))
+    let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let dir = set("TINY_EYE_HOME").or_else(|| set("HOME").map(|h| h.join(".tiny-eye")));
+    Ok(dir.context("HOME is not set: pass --config <file.yaml>")?.join("tiny-eye.yaml"))
 }
 
 /// The folder of a config file, absolute: what its relative paths are relative to.
@@ -500,7 +502,7 @@ fn merge(base: &mut Value, over: Value) {
 
 /// `postgres:host=… password=…` or a postgres URL with user:password@.
 static PASSWORD: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"(password=)\S+|(://[^:/@]+:)[^@]+(@)").expect("static regex"));
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(password\s*=\s*)\S+|(://[^:/@]+:)[^@]+(@)").expect("static regex"));
 
 impl Config {
     /// Defaults ← `file` ← `TINY_EYE__*` environment; relative paths are relative to the file's folder.
@@ -571,8 +573,9 @@ impl Config {
                 }
                 slot = m.get_mut(&key).expect("checked");
             }
-            // Parse as YAML so numbers/bools/lists keep their type.
-            *slot = if val.trim().is_empty() {
+            // A string key takes the value as it is (a secret `12345678` or `a #b` stays whole);
+            // any other is parsed as YAML so numbers, booleans and lists keep their type.
+            *slot = if slot.is_string() || val.trim().is_empty() {
                 Value::String(val.clone())
             } else {
                 serde_norway::from_str(val).unwrap_or(Value::String(val.clone()))
@@ -859,6 +862,19 @@ mod tests {
         let e = Config::load_text(Some("catalog: { url: \"postgres:host=db password=pw\" }"), f).expect_err("refused");
         assert!(format!("{e:#}").contains("TINY_EYE__CATALOG__URL"), "{e:#}");
         Config::load_text(Some("storage: { s3: { region: eu-west-1 } }"), f).expect("no secret");
+        let spaced = Config::load_text(Some("catalog: { url: \"postgres:host=db password = pw\" }"), f);
+        assert!(spaced.is_err(), "spaces around = hide nothing");
+    }
+
+    #[test]
+    fn a_string_key_takes_an_env_value_as_it_is() {
+        let env = |k: &str, v: &str| vec![(format!("TINY_EYE__{k}"), v.to_string())];
+        let c = Config::from_layers(None, &env("STORAGE__S3__SECRET_ACCESS_KEY", "12345678")).expect("digits are a string");
+        assert_eq!(c.storage.s3.secret_access_key, "12345678");
+        let c = Config::from_layers(None, &env("STORAGE__S3__ACCESS_KEY_ID", "ab #cd")).expect("not a comment");
+        assert_eq!(c.storage.s3.access_key_id, "ab #cd");
+        let c = Config::from_layers(None, &env("QUERY__WORKERS", "3")).expect("a number stays a number");
+        assert_eq!(c.query.workers, 3);
     }
 
     #[test]
@@ -870,6 +886,9 @@ mod tests {
         .expect("cfg");
         let y = c.redacted_yaml();
         assert!(!y.contains("s3cret") && y.contains("password=<redacted>"), "{y}");
+        let mut c = c;
+        c.catalog.url = "postgres:host=db password = s3cret".into();
+        assert!(!c.redacted_yaml().contains("s3cret"), "spaces around =");
     }
 
     #[test]

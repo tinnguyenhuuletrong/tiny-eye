@@ -15,13 +15,14 @@ the container at the root of `/data`; move it to `data/` in the config folder.
 
 ### Changed
 
-- One config folder, in git. Without `--config` the node uses `~/.tiny-eye/tiny-eye.yaml`; the
-  first start writes it (comments only), the example dashboards and `git init`. Every dashboard
+- One config folder, in git. Without `--config` the node uses `~/.tiny-eye/tiny-eye.yaml`
+  (`$TINY_EYE_HOME/tiny-eye.yaml` when set); the first start writes it (comments only), the
+  example dashboards and `git init`. A file given with `--config` must exist. Every dashboard
   save (web, API, MCP) is a commit, and hand edits are committed at the next start. No git, or a
   folder inside another repository: no history, and the node says so.
 - Relative paths in the config are relative to the config file, not to the working directory.
   The examples keep their data beside their config (`examples/demo/data`, `config/data`).
-- The container runs with `--config /data/tiny-eye.yaml`: the `/data` volume is the config
+- The container sets `TINY_EYE_HOME=/data`: the `/data` volume is the config
   folder (dashboards included, git in the image). The path environment variables are gone, so
   a volume from 0.1.0-beta.1 keeps its old data at `/data/objects`, `/data/catalog.ducklake`
   and so on, where this version does not look: move them under `/data/data/`.

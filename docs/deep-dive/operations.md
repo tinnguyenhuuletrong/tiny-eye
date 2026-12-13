@@ -12,7 +12,7 @@ Install a release with the install script (or unpack a release tarball), or buil
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh -s -- --dir /opt/tiny-eye
-/opt/tiny-eye/tiny-eye --config /var/lib/tiny-eye/tiny-eye.yaml   # the config folder; ~/.tiny-eye without --config
+TINY_EYE_HOME=/var/lib/tiny-eye /opt/tiny-eye/tiny-eye   # the config folder; ~/.tiny-eye by default
 
 make ext build    # from a clone: pinned DuckDB extensions into .tools/, then target/release/tiny-eye
 ```
@@ -48,7 +48,8 @@ After=network-online.target
 
 [Service]
 User=tiny-eye
-ExecStart=/usr/local/bin/tiny-eye --config /var/lib/tiny-eye/tiny-eye.yaml
+Environment=TINY_EYE_HOME=/var/lib/tiny-eye
+ExecStart=/usr/local/bin/tiny-eye
 EnvironmentFile=/etc/tiny-eye/secrets.env
 KillSignal=SIGTERM
 TimeoutStopSec=120
@@ -73,7 +74,7 @@ docker run -p 127.0.0.1:7070:7070 -p 127.0.0.1:4317:4317 -v tiny-eye-data:/data 
 
 What the image sets for you:
 
-- the `/data` volume is the [config folder](../getting-started/installation.mdx#the-config-folder): the node runs with `--config /data/tiny-eye.yaml`, written on the first start, with `dashboards/` and `data/` beside it and git (in the image) for their history;
+- the `/data` volume is the [config folder](../getting-started/installation.mdx#the-config-folder): `TINY_EYE_HOME=/data` makes it the default, so `/data/tiny-eye.yaml` is written on the first start, with `dashboards/` and `data/` beside it and git (in the image) for their history;
 - `server.listen: 0.0.0.0:7070` (an environment variable), so the port is reachable from outside the container; OTLP/gRPC follows on `0.0.0.0:4317` (`server.otlp_grpc_listen: ":4317"`);
 - the DuckDB extensions next to the binary (`/usr/local/bin/duckdb_ext`), where the default finds them, so the node needs no network at start;
 - it runs as a non-root user (uid 10001).

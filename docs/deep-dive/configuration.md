@@ -14,8 +14,8 @@ flowchart LR
 ```
 
 1. **Embedded defaults.** `config/default.yaml` is compiled into the binary.
-2. **File.** `~/.tiny-eye/tiny-eye.yaml`, or the file given with `--config <file.yaml>`, merges over the defaults; the first start writes it if it is missing ([the config folder](../getting-started/installation.mdx#the-config-folder)). Relative paths in any layer are relative to the file's folder. Maps merge key by key; any other value (scalar or list) replaces the default. The file needs only the keys you change.
-3. **Environment.** Each `TINY_EYE__<SECTION>__<KEY>=<value>` variable sets one key. Path segments are separated by `__` and lowercased: `TINY_EYE__INGEST__FLUSH_INTERVAL=5s` sets `ingest.flush_interval`. The value is parsed as YAML, so numbers, booleans and lists keep their type (`TINY_EYE__AUTH__TOKENS='[{token_env: T, scopes: [query]}]'`).
+2. **File.** `~/.tiny-eye/tiny-eye.yaml` (`$TINY_EYE_HOME/tiny-eye.yaml` when that is set), or the file given with `--config <file.yaml>`, which must exist, merges over the defaults; the first start writes the default file if it is missing ([the config folder](../getting-started/installation.mdx#the-config-folder)). Relative paths in any layer are relative to the file's folder. Maps merge key by key; any other value (scalar or list) replaces the default. The file needs only the keys you change.
+3. **Environment.** Each `TINY_EYE__<SECTION>__<KEY>=<value>` variable sets one key. Path segments are separated by `__` and lowercased: `TINY_EYE__INGEST__FLUSH_INTERVAL=5s` sets `ingest.flush_interval`. A key whose value is a string takes the variable as it is; any other value is parsed as YAML, so numbers, booleans and lists keep their type (`TINY_EYE__AUTH__TOKENS='[{token_env: T, scopes: [query]}]'`).
 
 ### Unknown keys are refused
 

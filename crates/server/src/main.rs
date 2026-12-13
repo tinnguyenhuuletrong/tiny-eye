@@ -124,8 +124,12 @@ fn read_password() -> Result<String> {
     Ok(pw)
 }
 
-/// `--config <file>`, else `~/.tiny-eye/tiny-eye.yaml`.
+/// `--config <file>`, which must exist (a mistyped path never starts a node on the defaults),
+/// else `~/.tiny-eye/tiny-eye.yaml`, written on the first start.
 fn config_file(flag: Option<std::path::PathBuf>) -> Result<std::path::PathBuf> {
+    if let Some(f) = flag.as_ref().filter(|f| !f.exists()) {
+        bail!("no config file {}: check the path, or create it (empty is fine) to start a config folder there", f.display());
+    }
     let file = flag.map_or_else(engine::config::default_file, Ok)?;
     Ok(std::path::absolute(&file).unwrap_or(file))
 }

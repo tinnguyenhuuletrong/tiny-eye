@@ -67,12 +67,12 @@ COPY --from=bin /out/tiny-eye /usr/local/bin/tiny-eye
 COPY --from=bin /out/duckdb_ext /usr/local/bin/duckdb_ext
 # The extensions sit next to the binary, where the default finds them. Listening on every
 # interface is the one choice the image makes; the rest is in /data/tiny-eye.yaml, which the
-# first start writes (dashboards/ beside it, data/ under it), like a Postgres data directory.
-ENV TINY_EYE__SERVER__LISTEN=0.0.0.0:7070
+# first start writes (dashboards/ beside it, data/ under it), like a Postgres data directory:
+# TINY_EYE_HOME makes /data the default config folder.
+ENV TINY_EYE_HOME=/data TINY_EYE__SERVER__LISTEN=0.0.0.0:7070
 USER tinyeye
 WORKDIR /data
 VOLUME /data
 # 7070: HTTP (API, web UI, OTLP/HTTP, remote-write, Loki); 4317: OTLP/gRPC (server.otlp_grpc_listen)
 EXPOSE 7070 4317
 ENTRYPOINT ["tiny-eye"]
-CMD ["--config", "/data/tiny-eye.yaml"]

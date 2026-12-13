@@ -191,15 +191,17 @@ the download happens once.
 
 ```bash
 ~/.tiny-eye/tiny-eye                            # config: ~/.tiny-eye/tiny-eye.yaml
-tiny-eye --config ~/work/tiny-eye.yaml          # another folder
+TINY_EYE_HOME=~/work/te tiny-eye               # another config folder, written on the first start
+tiny-eye --config ~/work/te/tiny-eye.yaml       # a config file that exists
 make run                                        # from a clone: config/dev.yaml, listens on 127.0.0.1:7070
 tiny-eye config                                 # print the effective config, secrets redacted
 ```
 
 ### The config folder
 
-A node keeps everything in the folder of its config file: `~/.tiny-eye/tiny-eye.yaml`, or the
-file given with `--config`.
+A node keeps everything in the folder of its config file: `~/.tiny-eye/tiny-eye.yaml` (the first
+start writes it; `TINY_EYE_HOME` names another folder), or the file given with `--config`, which
+must exist, so a mistyped path never starts a node on the defaults.
 
 ```text
 ~/.tiny-eye/
