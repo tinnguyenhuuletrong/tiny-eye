@@ -69,8 +69,8 @@ Durations use the same grammar as TQS durations. Zero (`0s`) is accepted only fo
 | `storage.url` | string | `./data/objects` | Root of the object store: a relative or absolute path, `file:///abs/dir`, or `s3://bucket/prefix`. The node writes under `<node.region>/<node.id>/` of it; nodes of a [fleet](../examples/run-a-fleet.md) share one root. |
 | `storage.s3.endpoint` | string | `""` | Empty for AWS; for example `http://127.0.0.1:19000` for MinIO (path-style requests). |
 | `storage.s3.region` | string | `us-east-1` | S3 region. |
-| `storage.s3.access_key_id` | string, secret | `""` | Prefer the env var `TINY_EYE__STORAGE__S3__ACCESS_KEY_ID`. |
-| `storage.s3.secret_access_key` | string, secret | `""` | Prefer the env var `TINY_EYE__STORAGE__S3__SECRET_ACCESS_KEY`. |
+| `storage.s3.access_key_id` | string, secret | `""` | Only from the env var `TINY_EYE__STORAGE__S3__ACCESS_KEY_ID`: a config file that sets it is refused. |
+| `storage.s3.secret_access_key` | string, secret | `""` | Only from the env var `TINY_EYE__STORAGE__S3__SECRET_ACCESS_KEY`: a config file that sets it is refused. |
 | `storage.s3.allow_http` | bool | `false` | Allow plain HTTP to the endpoint. |
 
 The S3 keys apply only when `storage.url` starts with `s3://`. DuckDB reads S3 over TLS unless the endpoint starts with `http://`.
@@ -79,7 +79,7 @@ The S3 keys apply only when `storage.url` starts with `s3://`. DuckDB reads S3 o
 
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `catalog.url` | string | `./data/catalog.ducklake` | This node's DuckLake catalog: a DuckDB file path or `postgres:<libpq conninfo>`. The parent directory of a file path is created. Every node has its own catalog, also in a fleet. A `postgres:` catalog cannot be used in a fleet: it is refused unless both `fleet.*_interval` are `0s`. |
+| `catalog.url` | string | `./data/catalog.ducklake` | This node's DuckLake catalog: a DuckDB file path or `postgres:<libpq conninfo>`. The parent directory of a file path is created. Every node has its own catalog, also in a fleet. A `postgres:` catalog cannot be used in a fleet: it is refused unless both `fleet.*_interval` are `0s`. A conninfo with a password comes from `TINY_EYE__CATALOG__URL`: a config file that holds one is refused. |
 
 ### `duckdb`
 

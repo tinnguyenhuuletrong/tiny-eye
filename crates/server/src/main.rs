@@ -130,21 +130,12 @@ fn config_file(flag: Option<std::path::PathBuf>) -> Result<std::path::PathBuf> {
     Ok(std::path::absolute(&file).unwrap_or(file))
 }
 
-/// The config folder's repository, with whatever changed since the last start committed.
+/// The config folder's repository, with what changed since the last start committed; `None`
+/// (logged with the reason) when the folder has no git history.
 fn open_repo(file: &std::path::Path, cfg: &Config, first: bool) -> Option<server::folder::Repo> {
-    let dir = engine::config::folder_of(file);
-    let name = |p: &std::path::Path| p.strip_prefix(&dir).ok().map(|r| r.display().to_string());
-    let dashboards = std::path::PathBuf::from(&cfg.dashboards.dir);
-    let keep: Vec<String> = [name(file), name(&dashboards)].into_iter().flatten().collect();
-    let repo = match server::folder::Repo::open(&dir, &keep.iter().map(String::as_str).collect::<Vec<_>>()) {
-        server::folder::Opened::Repo(r) => r,
-        server::folder::Opened::Off(why) => {
-            tracing::info!("{why}");
-            return None;
-        }
-    };
+    let repo = server::folder::Repo::open(&engine::config::folder_of(file)).map_err(|why| tracing::info!("{why}")).ok()?;
     let message = if first || !repo.has_history() { "first start of tiny-eye" } else { "changes made outside tiny-eye" };
-    if let Err(e) = repo.commit(&[file, &dashboards], message) {
+    if let Err(e) = repo.commit(&[file, std::path::Path::new(&cfg.dashboards.dir)], message) {
         tracing::warn!("committing the config folder failed: {e:#}");
     }
     Some(repo)
@@ -223,11 +214,13 @@ async fn main() -> Result<()> {
         }
         Cmd::Run { config } => config,
     };
-    let default = config_path.is_none();
     let file = config_file(config_path)?;
-    let first = server::folder::first_start(&file, default, || Ok(Config::load_text(None, &file)?.dashboards.dir.into()))?;
+    let first = server::folder::write_starter(&file)?;
     let cfg = Config::load(&file)?;
     tracing::debug!("effective config (tiny-eye config prints it):\n{}", cfg.redacted_yaml());
+    if first {
+        server::folder::write_examples(std::path::Path::new(&cfg.dashboards.dir))?;
+    }
     let repo = open_repo(&file, &cfg, first);
     let dashboards = engine::dashboards::load(&cfg.dashboards.dir)?;
     let listen = cfg.server.listen.clone();

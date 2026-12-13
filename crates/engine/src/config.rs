@@ -498,6 +498,10 @@ fn merge(base: &mut Value, over: Value) {
     }
 }
 
+/// `postgres:host=… password=…` or a postgres URL with user:password@.
+static PASSWORD: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(password=)\S+|(://[^:/@]+:)[^@]+(@)").expect("static regex"));
+
 impl Config {
     /// Defaults ← `file` ← `TINY_EYE__*` environment; relative paths are relative to the file's folder.
     pub fn load(file: &Path) -> Result<Config> {
@@ -506,7 +510,22 @@ impl Config {
     }
 
     /// As [`Config::load`], with `text` standing in for the content of `file` (`None`: no file yet).
+    /// A file never holds a secret the node sends (the S3 keys, a catalog password): git keeps
+    /// every version of it (CLAUDE.md principle 4), so they come from `TINY_EYE__*` variables.
     pub fn load_text(text: Option<&str>, file: &Path) -> Result<Config> {
+        if let Some(text) = text {
+            let own: Value = serde_norway::from_str(text).with_context(|| format!("parsing config {}", file.display()))?;
+            let at = |path: &[&str]| path.iter().try_fold(&own, |v, k| v.get(*k)).and_then(Value::as_str).unwrap_or("").to_string();
+            for (set, key) in [
+                (!at(&["storage", "s3", "access_key_id"]).is_empty(), "STORAGE__S3__ACCESS_KEY_ID"),
+                (!at(&["storage", "s3", "secret_access_key"]).is_empty(), "STORAGE__S3__SECRET_ACCESS_KEY"),
+                (PASSWORD.is_match(&at(&["catalog", "url"])), "CATALOG__URL"),
+            ] {
+                if set {
+                    bail!("{} holds a secret: set TINY_EYE__{key} instead, and take it out of the file", file.display());
+                }
+            }
+        }
         let env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k.starts_with(ENV_PREFIX)).collect();
         let mut cfg = Self::from_layers(text, &env).with_context(|| format!("config {}", file.display()))?;
         cfg.rebase(&folder_of(file));
@@ -527,11 +546,7 @@ impl Config {
             &mut self.materialize.path,
         ] {
             if !p.is_empty() && !p.contains("://") && !p.starts_with("postgres:") && Path::new(p.as_str()).is_relative() {
-                let mut rel = p.as_str();
-                while let Some(r) = rel.strip_prefix("./") {
-                    rel = r;
-                }
-                *p = dir.join(rel).display().to_string();
+                *p = dir.join(p.trim_start_matches("./")).display().to_string();
             }
         }
     }
@@ -646,10 +661,7 @@ impl Config {
                 *s = "<redacted>".into();
             }
         }
-        // `postgres:host=… password=…` or a postgres URL with user:password@.
-        static PW: std::sync::LazyLock<regex::Regex> =
-            std::sync::LazyLock::new(|| regex::Regex::new(r"(password=)\S+|(://[^:/@]+:)[^@]+(@)").expect("static regex"));
-        c.catalog.url = PW.replace_all(&c.catalog.url, "${1}${2}<redacted>${3}").into_owned();
+        c.catalog.url = PASSWORD.replace_all(&c.catalog.url, "${1}${2}<redacted>${3}").into_owned();
         for a in &mut c.auth.oauth.accounts {
             a.password_hash = "<redacted>".into();
         }
@@ -837,6 +849,16 @@ mod tests {
         let back = Config::from_layers(Some(&c.redacted_yaml()), &[]).expect("the printed config is a valid config file");
         assert_eq!(back.ingest.flush_bytes, c.ingest.flush_bytes);
         assert_eq!(back.coordinator.retention, c.coordinator.retention);
+    }
+
+    #[test]
+    fn a_config_file_never_holds_a_secret_the_node_sends() {
+        let f = Path::new("/x/tiny-eye.yaml");
+        let e = Config::load_text(Some("storage: { s3: { secret_access_key: s3cret } }"), f).expect_err("refused");
+        assert!(format!("{e:#}").contains("TINY_EYE__STORAGE__S3__SECRET_ACCESS_KEY"), "{e:#}");
+        let e = Config::load_text(Some("catalog: { url: \"postgres:host=db password=pw\" }"), f).expect_err("refused");
+        assert!(format!("{e:#}").contains("TINY_EYE__CATALOG__URL"), "{e:#}");
+        Config::load_text(Some("storage: { s3: { region: eu-west-1 } }"), f).expect("no secret");
     }
 
     #[test]
