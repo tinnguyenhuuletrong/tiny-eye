@@ -12,7 +12,7 @@ Install a release with the install script (or unpack a release tarball), or buil
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh -s -- --dir /opt/tiny-eye
-/opt/tiny-eye/tiny-eye --config /etc/tiny-eye/config.yaml
+/opt/tiny-eye/tiny-eye --config /var/lib/tiny-eye/tiny-eye.yaml   # the config folder; ~/.tiny-eye without --config
 
 make ext build    # from a clone: pinned DuckDB extensions into .tools/, then target/release/tiny-eye
 ```
@@ -35,7 +35,7 @@ Logs go to stderr; set the level with `RUST_LOG` (default `info`). At start the 
 ### Required files and directories
 
 - **DuckDB extensions** `icu`, `ducklake`, `httpfs` (and `postgres_scanner` for a PostgreSQL catalog) for the bundled DuckDB version (v2.0.1), in `duckdb.extension_dir`, laid out as `<dir>/v2.0.1/<platform>/*.duckdb_extension`. A release tarball and the image ship them in `duckdb_ext/` next to the binary, which the default `{exe_dir}/duckdb_ext` finds; a binary built in a clone finds `.tools/duckdb_ext` (`make tools` fills it). No config file needs to name them. When the setting is empty, or it is the default and no `duckdb_ext/` sits next to the binary, DuckDB downloads them on first start, which needs network access. A directory you set that does not exist fails the start.
-- **Writable paths:** `storage.url` (local mode), `catalog.url`, `ingest.wal_dir`, `fleet.dir`, `materialize.path`, and `dashboards.dir` if dashboards are saved from the UI.
+- **A writable config folder:** the folder of the config file holds `tiny-eye.yaml`, `dashboards/` and, with the defaults, `data/` (`storage.url` in local mode, `catalog.url`, `ingest.wal_dir`, `fleet.dir`, `materialize.path`). The first start writes the config and the example dashboards and runs `git init`, so the node's user must be able to write there; relative paths in the file are relative to it ([the config folder](../getting-started/installation.mdx#the-config-folder)).
 
 ### systemd
 
@@ -48,8 +48,7 @@ After=network-online.target
 
 [Service]
 User=tiny-eye
-WorkingDirectory=/var/lib/tiny-eye
-ExecStart=/usr/local/bin/tiny-eye --config /etc/tiny-eye/config.yaml
+ExecStart=/usr/local/bin/tiny-eye --config /var/lib/tiny-eye/tiny-eye.yaml
 EnvironmentFile=/etc/tiny-eye/secrets.env
 KillSignal=SIGTERM
 TimeoutStopSec=120
@@ -214,8 +213,7 @@ The state of a node is:
 | Data files and pending envelopes | `storage.url` | Object-store versioning or replication (S3), or file-level backup (local disk) |
 | Catalog | `catalog.url` (DuckDB file) | Copy the file; it is small. The published copy in `<region>/<id>/_fleet/` is at most `fleet.publish_interval` old, but it is not a backup: it is replaced at every publish |
 | WAL | `ingest.wal_dir` | Only matters for a crash; not needed for a clean backup after shutdown |
-| Dashboards | `dashboards.dir` | In git (commit saves from the UI) |
-| Configuration | your config file | In git (tokens are env vars) |
+| Config and dashboards | the config folder | A git repository: every save is a commit, so push it anywhere (`git remote add`, `git push`); tokens are env vars |
 
 The catalog references data files by URL, so the catalog and the objects must match. The safest backup is taken after a clean shutdown: stop the node (which flushes and checkpoints), copy the catalog file, snapshot the object store, start the node. A catalog copy taken while running may be mid-transaction. Retention deletes files older than `coordinator.retention` and expires a catalog snapshot once a newer one has existed for `coordinator.snapshot_grace` (10 minutes), so a restored catalog must not be older than the objects it points to.
 
@@ -255,7 +253,7 @@ changes between versions is in the [changelog](https://github.com/tinnguyenhuule
 | Query answers `400` | Invalid TQS | Read `problems`; each has a code and path ([TQS reference](tqs-reference.md#problem-codes)) |
 | Logs show `checkpoint failed; will retry` with `has format N` | Envelope written by a different binary version | Run the matching binary, or move the envelope aside after checking it |
 | `kind: trace` lookups slow | No `time` range given | Pass `time` so fewer files are probed |
-| Start fails with `the catalog ... was written for objects under ..., but this node writes under ...` | The catalog was written by a build before the fleet layout, or `node.region`/`node.id` changed since | Move `./data` (catalog, WAL and objects) aside and start empty, or set `node.region` and `node.id` back. Keep the old build to read the old data |
+| Start fails with `the catalog ... was written for objects under ..., but this node writes under ...` | The catalog was written by a build before the fleet layout, or `node.region`/`node.id` changed since | Move `data/` in the config folder (catalog, WAL and objects) aside and start empty, or set `node.region` and `node.id` back. Keep the old build to read the old data |
 | Start fails with `coordinator.snapshot_grace (...) must be at least ...` | The grace is shorter than `fleet.publish_interval + 3 × fleet.refresh_interval + query.timeout` | Raise `coordinator.snapshot_grace`, or lower the intervals, on every node |
 | Start fails with `node.id "..." names an object storage prefix` | `node.id` or `node.region` has a character other than letters, digits, `.`, `_`, `-` | Rename it |
 | Logs show `node.id "..." is used by another node too` | Two running nodes share one `node.id`; the newer process won and this one stopped publishing | Give each node its own id, then restart the one you renamed |
@@ -263,6 +261,7 @@ changes between versions is in the [changelog](https://github.com/tinnguyenhuule
 | Logs show `skipping a fleet manifest older than coordinator.snapshot_grace` | That node stopped publishing more than the grace ago | Start it again, or delete its `_fleet/<id>.json` if it is retired |
 | Another node's data is missing or late | Not yet published and refreshed, or that node has `fleet.publish_interval: 0s` | Check `freshness_s`, `tiny_eye_fleet_nodes` and that node's `tiny_eye_fleet_publishes_total` |
 | `/` shows "The web UI is not built into this binary" | Binary built without `ui/dist` | Build the UI and the binary with `make build` (or `make ui`, then `cargo build --release`) |
-| Dashboard save fails with `io` | `dashboards.dir` not writable | Fix permissions, or edit the YAML in git |
+| Dashboard save fails with `io` | `dashboards.dir` not writable | Fix the permissions of the config folder |
+| Start says `no git history` | `git` is not installed, or the config folder is inside another git repository or is your home folder | Install git, or put the config in a folder of its own; saves still work |
 
 See also [Configuration](configuration.md) and [Catalog and maintenance](catalog-and-maintenance.md).

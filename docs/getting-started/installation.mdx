@@ -31,8 +31,9 @@ needs `curl` or `wget`, `tar` and `sha256sum` or `shasum`. It:
 1. picks `tiny-eye-<os>-<arch>.tar.gz` for your machine (`linux-amd64`, `linux-arm64` or
    `darwin-arm64`) from the latest [GitHub release](https://github.com/tinnguyenhuuletrong/tiny-eye/releases);
 2. checks it against the release's `SHA256SUMS` and stops on a mismatch;
-3. writes `tiny-eye`, `duckdb_ext/`, `LICENSE` and `README.md` into the install directory, and
-   `dashboards/` only if it does not exist yet. Nothing runs as root, and nothing else is touched.
+3. writes `tiny-eye`, `duckdb_ext/`, `LICENSE` and `README.md` into the install directory. Nothing
+   runs as root, and nothing else is touched: the node writes its config and dashboards on its
+   first start ([the config folder](#the-config-folder)).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh \
@@ -40,8 +41,8 @@ curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/i
 ```
 
 `--version` (or `TINY_EYE_VERSION`) picks a release tag; `--dir` (or `TINY_EYE_INSTALL_DIR`) the
-directory, `~/.tiny-eye` by default. The directory must be new, empty or an earlier install: the
-script refuses to write into one that holds other files. To start `tiny-eye` from anywhere, add the
+directory, `~/.tiny-eye` by default. The directory must be new, empty, an earlier install or a
+config folder (it holds `tiny-eye.yaml`): the script refuses to write into one that holds other files. To start `tiny-eye` from anywhere, add the
 directory to your `PATH` or link the binary (`ln -s ~/.tiny-eye/tiny-eye ~/.local/bin/`).
 
 ### Update
@@ -58,7 +59,8 @@ flowchart LR
   C -->|no| F[nothing changed]
 ```
 
-It keeps your data and dashboards, and a running node keeps working until you restart it.
+It replaces only the binary and its extensions: the config, dashboards and data stay, and a
+running node keeps working until you restart it.
 Re-running the install script does the same. In Docker, `docker pull` the new image and recreate
 the container; from a source checkout, `git pull && make build`.
 
@@ -204,14 +206,18 @@ file given with `--config`.
   tiny-eye.yaml   ✅ git   written on the first start (comments only: every value is a default)
   dashboards/     ✅ git   the example dashboards, written on the first start
   data/           ❌       objects, catalog, write-ahead log
-  .gitignore      ✅ git   keeps only the two above
+  .gitignore      ✅ git   data/
 ```
 
 - **Paths in the file are relative to the file**, so the data stays next to its config whichever
   directory the node starts in.
 - **The folder is a git repository.** The first start runs `git init`; every dashboard saved from
   the web, the API or MCP is a commit, and edits made by hand are committed at the next start.
+  tiny-eye commits only the config file and the dashboards, never other files you keep there.
   Push it anywhere you like; tiny-eye never pushes.
+- **No secrets in the file.** The S3 keys and a catalog password come from environment variables
+  (`TINY_EYE__STORAGE__S3__SECRET_ACCESS_KEY`, ...): a config file that holds one is refused at
+  start, because git keeps every version of it.
 - **No history** when `git` is not installed, when the folder is inside another repository (a
   clone of tiny-eye, for example), or when it is your home folder: tiny-eye then leaves git alone
   and says so at start.
@@ -244,7 +250,8 @@ the same without the warning.
 Configuration is built in three layers, each overriding the one before:
 
 1. `config/default.yaml`, compiled into the binary. It holds every default, with comments.
-2. The file passed with `--config <path>`, merged over the defaults.
+2. The config file, `~/.tiny-eye/tiny-eye.yaml` or the one passed with `--config <path>`, merged
+   over the defaults. Relative paths in it are relative to its folder.
 3. Environment variables named `TINY_EYE__SECTION__KEY`.
 
 After the `TINY_EYE__` prefix, double underscores separate the levels, and the key names are
@@ -261,9 +268,9 @@ start with an error naming it. `tiny-eye config` prints the effective configurat
 redacted (a starting node logs it at `debug` level). Every key is described in [Configuration](../deep-dive/configuration.md).
 
 :::tip[Editor support]
-Editors autocomplete and validate config files through the
-`# yaml-language-server: $schema=../schema/generated/config.schema.json` header at the top of
-`config/*.yaml`.
+The `tiny-eye.yaml` written on the first start begins with a `# yaml-language-server: $schema=...`
+line pointing at the config schema, so editors with the YAML language server autocomplete and
+validate it.
 :::
 
 ## Data directory layout
@@ -299,10 +306,10 @@ Builds before the fleet wrote objects at the root of `storage.url` and envelopes
 catalog written that way, with
 
 ```text
-the catalog <catalog.url> was written for objects under <old path>, but this node writes under <new path> (node.region/node.id changed, or data from a build before the fleet layout). Start with an empty data directory (move ./data aside), or set node.region and node.id back to the values that wrote it.
+the catalog <catalog.url> was written for objects under <old path>, but this node writes under <new path> (node.region/node.id changed, or data from a build before the fleet layout). Start with an empty data directory (move the data/ folder next to the config aside), or set node.region and node.id back to the values that wrote it.
 ```
 
-Move `./data` aside and start again. Keep the old build if you still need to read the old data.
+Move `data/` in the config folder aside and start again. Keep the old build if you still need to read the old data.
 Changing `node.region` or `node.id` of an existing node stops the start the same way, because its
 prefix moves.
 :::

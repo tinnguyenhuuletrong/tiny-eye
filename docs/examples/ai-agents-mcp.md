@@ -101,7 +101,8 @@ docker run --rm -it ghcr.io/tinnguyenhuuletrong/tiny-eye hash-password   # with 
 # $argon2id$v=19$m=19456,t=2,p=1$MRMK0p2tN8s1lRY87vZRPQ$o2He3NN7…
 ```
 
-**3. Configure and start the node.** Put this in `tiny-eye.yaml`:
+**3. Configure and start the node.** Add this to the config, `~/.tiny-eye/tiny-eye.yaml`
+(`/data/tiny-eye.yaml` in the container's volume):
 
 ```yaml
 server:
@@ -121,9 +122,9 @@ Then create the two tokens and start it:
 
 ```bash
 export TINY_EYE_INGEST_TOKEN=$(openssl rand -hex 24) TINY_EYE_ADMIN_TOKEN=$(openssl rand -hex 24)
-./tiny-eye --config tiny-eye.yaml
+~/.tiny-eye/tiny-eye
 # with a quick tunnel, its current URL instead of the one in the file:
-TINY_EYE__SERVER__PUBLIC_URL=https://<random>.trycloudflare.com ./tiny-eye --config tiny-eye.yaml
+TINY_EYE__SERVER__PUBLIC_URL=https://<random>.trycloudflare.com ~/.tiny-eye/tiny-eye
 ```
 
 :::warning[Accounts turn auth on]
@@ -192,8 +193,8 @@ With the [demo shop](demo-shop.md) running for a few minutes. To reproduce the r
 top (Claude.ai plus the demo shop), from a clone, in the shell where you exported the tokens:
 
 ```bash
-make build && cp examples/demo/tiny-eye.yaml my-demo.yaml   # then append the server: and auth: blocks of step 3
-TINY_EYE__SERVER__PUBLIC_URL=https://<random>.trycloudflare.com ./target/release/tiny-eye --config my-demo.yaml
+make build && cp examples/demo/tiny-eye.yaml examples/demo/my-demo.yaml   # then append the server: and auth: blocks of step 3
+TINY_EYE__SERVER__PUBLIC_URL=https://<random>.trycloudflare.com ./target/release/tiny-eye --config examples/demo/my-demo.yaml
 OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $TINY_EYE_INGEST_TOKEN" make demo-app   # another terminal
 make demo-load                                                                            # a third
 ```

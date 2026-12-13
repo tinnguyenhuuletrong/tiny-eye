@@ -54,7 +54,7 @@ Run the installed binary with the demo config instead of `make demo`; then only 
 for the load) is needed:
 
 ```bash
-TINY_EYE__DUCKDB__EXTENSION_DIR=~/.tiny-eye/duckdb_ext ~/.tiny-eye/tiny-eye --config examples/demo/tiny-eye.yaml
+~/.tiny-eye/tiny-eye --config examples/demo/tiny-eye.yaml
 ```
 :::
 

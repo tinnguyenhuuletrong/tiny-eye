@@ -159,7 +159,8 @@ export default function Home(): ReactNode {
           link="Build dashboards as code"
           media={<img className="screenshot" src={useBaseUrl("/ui-dashboard.jpg")} alt="The Shop overview dashboard" loading="lazy" />}
         >
-          Each dashboard is a YAML file of TQS panels. Drag and resize panels in the web UI and the layout is saved back to the file.
+          Each dashboard is a YAML file of TQS panels. Drag and resize panels in the web UI and the layout is saved back to the file,
+          as a git commit in the folder that also holds the config.
         </Feature>
 
         <Feature
@@ -222,7 +223,10 @@ export default function Home(): ReactNode {
         <section className={styles.cta}>
           <div>
             <h2>Run it on your laptop</h2>
-            <p>Linux or macOS (Apple silicon), nothing else to install. The web UI is then on http://127.0.0.1:7070; the quickstart sends it data.</p>
+            <p>
+              Linux or macOS (Apple silicon), nothing else to install. The web UI is then on http://127.0.0.1:7070, with config,
+              dashboards and data in ~/.tiny-eye; the quickstart sends it data.
+            </p>
           </div>
           <div className={styles.ctaCode}>
             <code>{tryIt}</code>

@@ -194,7 +194,7 @@ fn prefix_changed(e: &anyhow::Error, catalog: &str, data_path: &str) -> Option<a
     let old = text.split("does not match existing data path in the catalog \"").nth(1)?.split('"').next()?;
     Some(anyhow!(
         "the catalog {catalog} was written for objects under {old}, but this node writes under {data_path} (node.region/node.id \
-         changed, or data from a build before the fleet layout). Start with an empty data directory (move ./data aside), or set \
+         changed, or data from a build before the fleet layout). Start with an empty data directory (move the data/ folder next to the config aside), or set \
          node.region and node.id back to the values that wrote it."
     ))
 }
