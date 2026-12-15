@@ -68,6 +68,20 @@ site, needs Node.js, fails on broken links).
    point by point (`make conformance`, with a mutation check), storage assumptions (`make poc`),
    the whole binary (`make e2e`), numbers (`make bench-all`, also run weekly on GitHub Actions). Results
    land in `docs/deep-dive/evidence/`.
+5. **Code tells its own story.** Names, small functions and types say what the code does. Write
+   a comment only for *why*, when the code cannot say it: a rule from outside, a trap, a
+   trade-off. Before you write one, try a better name or a smaller function. No history, no
+   issue numbers (they go in the commit message), no commented-out code (git keeps it).
+   `crates/server/tests/comments.rs` checks this in `make test`:
+
+   | Rule | Limit |
+   | --- | --- |
+   | Comment lines in a row (`//` or `///`) | 3 (`//!` module docs: 6) |
+   | Characters in one comment line | 100 |
+   | Issue numbers (`#74`) and commented-out code | none |
+   | Comment lines per crate | a budget that only goes down; lower it when you remove comments |
+6. **Simple English.** Comments, docs, error messages and commit messages use short sentences
+   and common words, so a reader who is not a native speaker understands them at once.
 
 ## Conventions
 

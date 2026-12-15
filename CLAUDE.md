@@ -28,6 +28,12 @@ DuckLake catalog → queried with TQS 3 (closed JSON schema compiled to DuckDB S
    assumptions in `crates/engine/tests/poc.rs`, the whole binary in `make e2e`, numbers in
    `make bench`. Results land in `docs/deep-dive/evidence/`.
 
+7. **Code tells its own story.** Clear names and small functions instead of comments. A comment
+   says only *why*, in at most 3 lines; no issue numbers, no history, no commented-out code.
+   `crates/server/tests/comments.rs` enforces it with a per-crate comment budget that only goes
+   down (CONTRIBUTING.md, principle 5).
+8. **Simple English.** Short sentences, common words: in code, docs, errors and commits.
+
 ## Commands
 
 `make help` lists everything. Usual loop: `make fmt lint test`. Before a PR: `make check`.
