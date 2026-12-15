@@ -229,7 +229,7 @@ fn browser_refusal(headers: &axum::http::HeaderMap, public_url: &str, auth_off: 
     let get = |n: axum::http::header::HeaderName| headers.get(n).and_then(|v| v.to_str().ok());
     let host = get(axum::http::header::HOST);
     if let Some(origin) = get(axum::http::header::ORIGIN)
-        && is_cross_site(origin, host, public_url)
+        && origin_refused(origin, host, public_url)
     {
         return Some("Origin not allowed\n");
     }
@@ -242,7 +242,7 @@ fn browser_refusal(headers: &axum::http::HeaderMap, public_url: &str, auth_off: 
 
 /// A cross-site form or no-cors POST. The page the node serves itself has the same authority as
 /// `Host`.
-fn is_cross_site(origin: &str, host: Option<&str>, public_url: &str) -> bool {
+fn origin_refused(origin: &str, host: Option<&str>, public_url: &str) -> bool {
     let own_page = host.is_some_and(|h| {
         let o = origin.trim_end_matches('/');
         o.strip_prefix("http://").or_else(|| o.strip_prefix("https://")).is_some_and(|a| a.eq_ignore_ascii_case(h))

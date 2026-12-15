@@ -410,7 +410,7 @@ fn cond_sql_vars(sql: &mut Sql, c: &Cond, signal: &str, vars: &Vars, r: Option<&
     let resolved;
     let c = match r {
         Some(r) => {
-            resolved = resolve_cond(c, vars, r).unwrap_or_else(|| c.clone());
+            resolved = resolve_cond(c, vars, r).unwrap_or_else(|| c.clone()); // validation refused undefined vars
             &resolved
         }
         None => c,
@@ -471,6 +471,7 @@ fn events_cte(sql: &mut Sql, q: &NamedQuery, r: &Resolved, kind: Kind, vars: &Va
             } else if let Some(k) = f.strip_prefix("resource.") {
                 format!("map_extract_value(resource_attrs, {})", sql.text(k))
             } else {
+                // Safe to format: validated against SPAN_GROUP_FIELDS / LOG_GROUP_FIELDS.
                 format!("{f}::VARCHAR")
             };
             format!("CASE WHEN coalesce({v}, '') <> '' THEN {} || '=' || {v} END", lit(f))

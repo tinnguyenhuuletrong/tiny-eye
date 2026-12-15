@@ -269,7 +269,7 @@ fn redirect_matches(registered: &str, requested: &str) -> bool {
     registered == requested || loopback_without_port(registered).is_some_and(|r| loopback_without_port(requested).is_some_and(|q| q == r))
 }
 
-fn redirect_host(uri: &str) -> String {
+fn redirect_authority(uri: &str) -> String {
     let rest = uri.split_once("://").map_or(uri, |(_, r)| r);
     rest.split(['/', '?']).next().unwrap_or(rest).to_string()
 }
@@ -563,7 +563,7 @@ impl<P: IdentityProvider> OAuth<P> {
             Begin::Form(fields) => page::login(
                 &s.settings.service_name,
                 (&login.client_name, login.client_host.as_deref()),
-                &redirect_host(redirect_uri),
+                &redirect_authority(redirect_uri),
                 &login.scopes,
                 &login_id,
                 &fields,
@@ -628,7 +628,7 @@ impl<P: IdentityProvider> OAuth<P> {
                     Begin::Form(fields) => page::login(
                         &self.settings.service_name,
                         (&login.client_name, login.client_host.as_deref()),
-                        &redirect_host(&login.redirect_uri),
+                        &redirect_authority(&login.redirect_uri),
                         &login.scopes,
                         login_id,
                         &fields,

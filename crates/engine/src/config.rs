@@ -232,8 +232,8 @@ pub struct Fleet {
     pub dir: String,
     /// A catalog copy that unpacks to more than this is refused (copies are not trusted).
     pub max_copy_bytes: ByteSize,
-    /// At most this many other nodes are attached; the rest are left out and counted in
-    /// `fleet_errors`. Bounds what anyone who can write to shared storage can make this node use.
+    /// At most this many other nodes are attached: those attached keep their place, then the
+    /// rest by id. The others are left out and counted once in `fleet_errors`.
     pub max_nodes: u32,
 }
 

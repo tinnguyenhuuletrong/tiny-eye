@@ -169,8 +169,8 @@ impl Node {
         let id = &self.cfg.node.id;
         let mkey = manifest_key(id);
         let mut last_published = *self.published.lock().map_err(|_| anyhow!("publish lock poisoned"))?;
-        if self.another_process_wrote(&mkey).await? {
-            last_published = None;
+        if self.must_reupload(&mkey).await? {
+            last_published = None; // an older process may have replaced our copy
         }
         let conn = self.lake_conn()?;
         let path = self.fleet_dir().join(format!("publish-{}.duckdb", ulid::Ulid::generate()));
@@ -215,10 +215,10 @@ impl Node {
         Ok(m)
     }
 
-    /// Another epoch in our manifest means another process uses our node id: the newest one wins.
-    /// A manifest not written for the grace is a stopped process's, whatever its epoch says (its
-    /// clock may have stepped back). Two processes starting together may each write once.
-    async fn another_process_wrote(&self, mkey: &str) -> Result<bool> {
+    /// Another epoch in our manifest means another process uses our node id: the newest one wins,
+    /// so this fails for the older one. A manifest not written for the grace is a stopped process's,
+    /// whatever its epoch says (its clock may have stepped back).
+    async fn must_reupload(&self, mkey: &str) -> Result<bool> {
         let Ok(Some((b, modified))) = self.shared.get_at_most(mkey, MAX_MANIFEST_BYTES).await else { return Ok(false) };
         let Ok(m) = serde_json::from_slice::<Head>(&b) else { return Ok(false) };
         if m.epoch == self.epoch {
@@ -314,6 +314,7 @@ impl Node {
                             if first_time {
                                 tracing::warn!(key, error = %e, "skipping a fleet manifest; its node's attached copy is kept while fresh");
                             }
+                            // Bad content counts once; a passing failure counts every time.
                             left_out |= first_time || !refused_for_content;
                             found.extend(prev);
                             continue;
@@ -342,7 +343,8 @@ impl Node {
         found.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         let cap = self.cfg.fleet.max_nodes as usize;
         if found.len() > cap {
-            // A copy already rejected goes last, so it cannot hold a place a working node needs.
+            // Attached nodes keep their place, then the rest by id. A rejected copy goes last,
+            // so it cannot hold a place a working node needs.
             let attached = |m: &Manifest| st.attached.iter().any(|c| c.m.node_id == m.node_id);
             let rejected = |m: &Manifest| st.rejected.get(&manifest_key(&m.node_id)) == Some(&(m.epoch, m.snapshot_id));
             found.sort_by_key(|m| (!attached(m), rejected(m)));

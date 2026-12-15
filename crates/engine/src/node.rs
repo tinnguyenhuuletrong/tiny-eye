@@ -453,7 +453,7 @@ impl Node {
         {
             let mut open = self.open.lock().map_err(|_| IngestError::Internal(anyhow!("open lock poisoned")))?;
             open.bytes += bytes;
-            reservation.bytes = 0;
+            reservation.bytes = 0; // the open batch owns these bytes now; a flush frees them
             open.rows += nrows;
             open.series_seen.extend(new_series);
         }

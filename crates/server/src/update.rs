@@ -235,6 +235,7 @@ fn install(exe: &Path, asset: &str, tarball: &[u8], expect: &Expect) -> Result<S
 
     let ext = dir.join("duckdb_ext");
     let shipped = add_extensions(&new_ext, &ext, &work.path().join("old-ext"))?;
+    // A running node keeps its open file until it restarts, so renaming over it is safe.
     std::fs::rename(&bin, exe).with_context(|| format!("replacing {}; the old binary is still in place", exe.display()))?;
     clean_up_after_commit(&ext, &shipped, &src, dir);
     Ok(version)
