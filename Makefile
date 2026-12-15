@@ -5,6 +5,7 @@ export PATH := $(HOME)/.cargo/bin:$(PATH)
 
 ROOT        := $(abspath .)
 TOOLS       := $(ROOT)/.tools
+# A new DUCKDB_VER or PROM_VER needs its lines in tools.sha256.
 DUCKDB_VER  := v2.0.1
 PROM_VER    := 3.16.0
 OS          := $(shell uname -s | tr A-Z a-z)
@@ -21,6 +22,13 @@ help: ## List targets
 # run, demo and machine need only the DuckDB extensions (ext); the test suites also start the
 # pinned Prometheus (tools). Both are files: once downloaded, nothing is fetched again.
 EXT := $(TOOLS)/duckdb_ext/$(DUCKDB_VER)/$(DUCK_PLAT)/ducklake.duckdb_extension
+# Every download is checked against tools.sha256 before it is used (security #71).
+SUMS := $(ROOT)/tools.sha256
+# $(call verify,<name in tools.sha256>,<downloaded file>)
+verify = ( want=$$(awk -v f="$(1)" '$$2 == f {print $$1}' $(SUMS)); \
+  [ -n "$$want" ] || { echo "no pinned sha256 for $(1) in tools.sha256" >&2; exit 1; }; \
+  got=$$( (sha256sum "$(2)" 2>/dev/null || shasum -a 256 "$(2)") | cut -d' ' -f1); \
+  [ "$$got" = "$$want" ] || { echo "sha256 of $(1) is $$got, tools.sha256 pins $$want: refusing it" >&2; rm -f "$(2)"; exit 1; } )
 .PHONY: tools ext
 tools: ext $(TOOLS)/prometheus ## Download the pinned DuckDB extensions + Prometheus (for the tests) into .tools/
 	@echo "tools ready in $(TOOLS)"
@@ -30,12 +38,14 @@ ext: $(EXT) ## Download only the pinned DuckDB extensions into .tools/ (all a no
 $(TOOLS)/prometheus:
 	mkdir -p $(TOOLS) && cd $(TOOLS) && \
 	curl -sSfL -o prom.tgz https://github.com/prometheus/prometheus/releases/download/v$(PROM_VER)/prometheus-$(PROM_VER).$(OS)-$(ARCH).tar.gz && \
+	$(call verify,prometheus-$(PROM_VER).$(OS)-$(ARCH).tar.gz,prom.tgz) && \
 	tar xzf prom.tgz && cp prometheus-$(PROM_VER).$(OS)-$(ARCH)/{prometheus,promtool} . && rm -rf prom.tgz prometheus-$(PROM_VER).*
 
 # ducklake comes last: its file (the target) exists only once all four are in place.
 $(EXT):
 	set -o pipefail; mkdir -p $(dir $@) && for e in httpfs icu postgres_scanner ducklake; do \
 	  curl -sSfL https://extensions.duckdb.org/$(DUCKDB_VER)/$(DUCK_PLAT)/$$e.duckdb_extension.gz | gunzip > $(dir $@)$$e.part && \
+	  $(call verify,duckdb_ext/$(DUCKDB_VER)/$(DUCK_PLAT)/$$e.duckdb_extension,$(dir $@)$$e.part) && \
 	  mv $(dir $@)$$e.part $(dir $@)$$e.duckdb_extension || exit 1; done
 
 .PHONY: hooks
