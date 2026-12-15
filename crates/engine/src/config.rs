@@ -507,7 +507,7 @@ fn merge(base: &mut Value, over: Value) {
 /// `postgres:host=… password=…` (the value bare or single-quoted, as libpq allows: `'a b\'c'`)
 /// or a postgres URL with user:password@.
 static PASSWORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"(?i)(password\s*=\s*)(?:'(?:[^'\\]|\\.)*'?|\S+)|(://[^:/@]+:)[^@]+(@)").expect("static regex")
+    regex::Regex::new(r"(?i)(password\s*=\s*)(?:'(?:[^'\\]|\\.)*'?|\S+)|(://[^:/@]*:)[^@]+(@)").expect("static regex")
 });
 
 /// `url` with its password replaced by `<redacted>`: for every message that names the catalog
@@ -910,6 +910,8 @@ mod tests {
             "postgres:host=db password='two s3cret words' dbname=lake",
             r"postgres:password='it\'s s3cret'",
             "postgres://te:s3cret@db/lake",
+            "postgres://:s3cret@db/lake",
+            r#"Unable to connect to Postgres at "host=db password=s3cret dbname=lake": refused"#,
         ] {
             let r = redact_url(url);
             assert!(!r.contains("s3cret") && !r.contains("words") && r.contains("<redacted>"), "{url} -> {r}");

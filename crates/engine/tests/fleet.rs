@@ -338,6 +338,8 @@ async fn the_number_of_other_nodes_is_capped() {
     let before = errors(&c);
     assert_eq!(c.refresh_fleet(now_ms()).await.unwrap(), 1, "node-b is over fleet.max_nodes");
     assert_eq!(errors(&c), before + 1, "a node left out counts in fleet_errors");
+    assert_eq!(c.refresh_fleet(now_ms()).await.unwrap(), 1);
+    assert_eq!(errors(&c), before + 1, "once, not on every refresh");
     assert_eq!(files_under(&r.join("node-c/fleet/node-c"), "fleet_"), 1, "only one copy downloaded");
 }
 

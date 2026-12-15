@@ -79,6 +79,8 @@ pub fn attach_lake(conn: &Connection, catalog: &str, data_path: &str) -> Result<
     }
     let q = |v: &str| v.replace('\'', "''");
     conn.execute_batch(&format!("ATTACH IF NOT EXISTS 'ducklake:{}' AS lake (DATA_PATH '{}')", q(catalog), q(data_path)))
+        // DuckDB's own message can repeat the connection string, password and all (security #75).
+        .map_err(|e| anyhow::anyhow!(crate::config::redact_url(&e.to_string())))
         .with_context(|| format!("attaching DuckLake catalog {}", crate::config::redact_url(catalog)))?;
     Ok(())
 }

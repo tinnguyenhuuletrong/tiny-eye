@@ -275,6 +275,8 @@ mod tests {
         let start = crate::node::now_ms() - 40 * 3_600_000;
         d.panels[0].query["kind"] = "timeseries".into();
         d.panels[0].query["time"] = serde_json::json!({"from": start, "to": "now", "step": "10s"});
+        // A window from the range must not turn the time problem into another one.
+        d.panels[0].query["queries"][0]["fn"]["window"] = "$__interval".into();
         let yaml = serde_norway::to_string(&d).expect("yaml");
         std::fs::write(dir.path().join("shop.yaml"), yaml).expect("write");
         let loaded = load(dir.path().to_str().expect("utf-8")).expect("a time problem is a warning at load, not a stop");

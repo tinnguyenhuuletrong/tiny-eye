@@ -168,7 +168,11 @@ impl Drop for Lease {
         }
         if let Some(c) = self.conn.take() {
             // A panic or interrupt can leave a transaction open; the next user must start clean.
-            let _ = c.execute_batch("ROLLBACK");
+            // A pending interrupt fails the first ROLLBACK (and is cleared by it), so try twice;
+            // an error with no transaction open is harmless.
+            if c.execute_batch("ROLLBACK").is_err() {
+                let _ = c.execute_batch("ROLLBACK");
+            }
             if let Ok(mut p) = self.pool.lock() {
                 p.push(c);
             }

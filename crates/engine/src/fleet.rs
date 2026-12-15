@@ -163,6 +163,7 @@ struct Copied {
 
 /// Why a copy past its publisher's `coordinator.snapshot_grace` leaves the views.
 const STALE: &str = "its catalog copy is older than coordinator.snapshot_grace";
+const CAPPED: &str = "fleet.max_nodes is reached";
 
 /// What this node has attached of the others (guarded by one async lock: refreshes are serial).
 #[derive(Default)]
@@ -383,14 +384,20 @@ impl Node {
         found.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         let cap = self.cfg.fleet.max_nodes as usize;
         if found.len() > cap {
-            // Nodes attached already keep their place, then the rest by id (security #76).
+            // Nodes attached already keep their place, then the rest by id; a copy already
+            // rejected goes last, so it cannot hold a place a working node needs (security #76).
             let attached = |m: &Manifest| st.attached.iter().any(|c| c.m.node_id == m.node_id);
-            found.sort_by_key(|m| !attached(m));
+            let rejected = |m: &Manifest| st.rejected.get(&manifest_key(&m.node_id)) == Some(&(m.epoch, m.snapshot_id));
+            found.sort_by_key(|m| (!attached(m), rejected(m)));
             for m in found.drain(cap..) {
-                why.insert(m.node_id, "fleet.max_nodes is reached");
+                // A lasting condition counts once in fleet_errors, with one warning, like the others.
+                if st.warned.insert(m.node_id.clone(), CAPPED.into()).as_deref() != Some(CAPPED) {
+                    tracing::warn!(node = %m.node_id, max_nodes = cap, "not attaching a fleet node: fleet.max_nodes is reached");
+                    left_out = true;
+                }
+                why.insert(m.node_id, CAPPED);
             }
             found.sort_by(|a, b| a.node_id.cmp(&b.node_id));
-            left_out = true;
         }
 
         let mut next: Vec<Attached> = vec![];
