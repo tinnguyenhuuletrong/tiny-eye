@@ -1144,4 +1144,25 @@ mod tests {
         search["search"] = serde_json::json!({"logs": (0..=MAX_LIST).map(|_| serde_json::json!({"field": "body", "op": "contains", "value": "x"})).collect::<Vec<_>>()});
         assert_eq!(codes(search), vec!["too_many"]);
     }
+
+    /// Review of #70: each formula's shape walk re-walked and re-parsed every formula it reached,
+    /// so 64 formulas that each use all earlier ones cost cubic work per request.
+    #[test]
+    fn formula_shapes_are_worked_out_once() {
+        let mut d = serde_json::json!({"tqs": "3", "id": "x", "kind": "timeseries", "time": {"from": "-1h"},
+            "queries": [{"name": "a", "metric": "m", "fn": {"op": "last"}, "agg": {"op": "sum"}}]});
+        d["formulas"] = (0..MAX_LIST)
+            .map(|i| {
+                // 60 terms (the node limit is 128), cycling through every earlier formula.
+                let terms: Vec<String> = (0..60).map(|k| if i == 0 { "a".into() } else { format!("f{}", k % i) }).collect();
+                let expr = terms.join(" + ");
+                serde_json::json!({"name": format!("f{i}"), "expr": expr})
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let problems = codes(d);
+        let took = t.elapsed();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(took < std::time::Duration::from_secs(1), "validation took {took:?}");
+    }
 }

@@ -669,7 +669,7 @@ Validation errors return all problem codes with JSON paths (§8.12) V01–V36. T
 - ingest-time redaction of known secret attributes (`authorization`, `cookie`, `password`, `token`, `api_key`) U;
 - erasure rewrites files then swaps them (§6.3) U.
 - **Limits:**
-- ≤ 10 queries, ≤ 64 items in any other list, ≤ 11,000 points per series, regex ≤ 256 characters, formula ≤ 512 characters, `in` ≤ 100 values, `limit` ≤ 5,000;
+- ≤ 10 queries, ≤ 64 items in any other list (formulas, vars, matchers, conditions, derives, group labels; an `in` value list keeps its own limit below), ≤ 11,000 points per series, regex ≤ 256 characters, formula ≤ 512 characters, `in` ≤ 100 values, `limit` ≤ 5,000;
 - query memory, timeout and bytes scanned are configurable U.
 - **License:** Apache-2.0, with dependency licences checked in CI.
 
