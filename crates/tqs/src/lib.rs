@@ -17,6 +17,10 @@ pub const VERSION: &str = "3";
 pub const MAX_QUERIES: usize = 10;
 pub const MAX_POINTS: i64 = 11_000;
 pub const MAX_REGEX_LEN: usize = 256;
+/// Most items in any list of a document (formulas, vars, conditions, matchers, derives,
+/// group labels). Validation and compilation run on the request path, so their work must be
+/// bounded before it starts (security #70).
+pub const MAX_LIST: usize = 64;
 pub const LOOKBACK_MS: i64 = 300_000;
 /// Bound of every time point (epoch ms, 9999-12-31) and duration: sums and differences of a few
 /// of them, as the compiler forms (`from - offset - window`), can never overflow an i64.
@@ -489,6 +493,11 @@ impl Tqs {
 
     /// Every problem, not only the first: an agent fixes all of them in one round trip.
     pub fn validate(&self, now_ms: i64) -> Result<Resolved, Vec<Problem>> {
+        // Sizes first, and alone: every later check costs work per item.
+        let too_many = self.oversized_lists();
+        if !too_many.is_empty() {
+            return Err(too_many);
+        }
         let mut p = vec![];
         let mut push = |code: &'static str, path: String, message: String| p.push(Problem { code, path, message });
         if self.tqs != VERSION {
@@ -583,6 +592,39 @@ impl Tqs {
             }
         }
         if p.is_empty() { Ok(resolved) } else { Err(p) }
+    }
+
+    /// A `too_many` problem for each list longer than its limit.
+    fn oversized_lists(&self) -> Vec<Problem> {
+        if self.queries.len() > MAX_QUERIES {
+            return vec![Problem { code: "queries", path: "queries".into(), message: format!("1..={MAX_QUERIES} queries required") }];
+        }
+        let len = |v: &Option<Vec<String>>| v.as_ref().map_or(0, Vec::len);
+        let mut lists = vec![("formulas".to_string(), self.formulas.len()), ("vars".to_string(), self.vars.len())];
+        for (i, q) in self.queries.iter().enumerate() {
+            lists.push((format!("queries[{i}].match"), q.matchers.len()));
+            lists.push((format!("queries[{i}].derive"), q.derive.len()));
+            lists.push((format!("queries[{i}].spans"), q.spans.as_ref().map_or(0, Vec::len)));
+            lists.push((format!("queries[{i}].logs"), q.logs.as_ref().map_or(0, Vec::len)));
+            for (name, agg) in [("agg", &q.agg), ("then", &q.then)] {
+                if let Some(a) = agg {
+                    lists.push((format!("queries[{i}].{name}.by"), len(&a.by)));
+                    lists.push((format!("queries[{i}].{name}.without"), len(&a.without)));
+                }
+            }
+        }
+        if let Some(s) = &self.search {
+            lists.extend([
+                ("search.spans".into(), s.spans.len()),
+                ("search.trace".into(), s.trace.len()),
+                ("search.logs".into(), s.logs.len()),
+            ]);
+        }
+        lists
+            .into_iter()
+            .filter(|(_, n)| *n > MAX_LIST)
+            .map(|(path, n)| Problem { code: "too_many", path, message: format!("{n} items; at most {MAX_LIST}") })
+            .collect()
     }
 
     fn validate_queries(&self, push: &mut impl FnMut(&'static str, String, String), r: &Resolved) {
@@ -774,12 +816,14 @@ impl Tqs {
                     if ast.refs().iter().all(|r| r == "time") {
                         push("formula", format!("{path}.expr"), "a formula needs at least one query (time alone has no series)".into());
                     }
-                    for r in ast.refs() {
-                        if !known.contains(&r) {
-                            push("formula_ref", format!("{path}.expr"), format!("{r:?} is not a query or an earlier formula"));
-                        }
+                    let unknown: Vec<String> = ast.refs().into_iter().filter(|r| !known.contains(r)).collect();
+                    for r in &unknown {
+                        push("formula_ref", format!("{path}.expr"), format!("{r:?} is not a query or an earlier formula"));
                     }
-                    if let Err(e) = compile::formula_shape(self, &ast) {
+                    // Only shape a formula whose refs are all earlier: the shape walk follows refs.
+                    if unknown.is_empty()
+                        && let Err(e) = compile::formula_shape(self, &ast)
+                    {
                         push("formula_join", format!("{path}.expr"), e);
                     }
                 }
@@ -1065,5 +1109,64 @@ mod tests {
         assert!(materialize_blocker(&top).is_some());
         let per_step = Tqs::parse(r#"{"tqs":"3","id":"x","kind":"timeseries","time":{"from":"-1h"},"queries":[{"name":"a","metric":"m","fn":{"op":"last"}}],"top":{"n":3}}"#).expect("fixture");
         assert_eq!(materialize_blocker(&per_step), None);
+    }
+
+    /// Security #68: each `/` used to paste its divisor's SQL twice, so a right-nested
+    /// division doubled the SQL text per level (one small query could ask for GBs).
+    #[test]
+    fn nested_division_sql_grows_linearly() {
+        let expr = (0..20).fold("a".to_string(), |e, _| format!("a/({e})"));
+        let sql = formula::parse(&expr).expect("within the formula limits").to_sql(&|r| format!("\"{r}\""));
+        assert!(sql.len() < 10_000, "20 nested divisions made {} bytes of SQL", sql.len());
+    }
+
+    /// Security #70: a long chain f0='f1', f1='f2', ... used to recurse once per formula and
+    /// overflow the stack; long lists used to cost unbounded validation work.
+    #[test]
+    fn list_lengths_are_bounded() {
+        let base = || {
+            serde_json::json!({"tqs": "3", "id": "x", "kind": "timeseries", "time": {"from": "-1h"},
+            "queries": [{"name": "a", "metric": "m", "fn": {"op": "last"}}]})
+        };
+        let chain = |n: usize| {
+            let mut d = base();
+            d["formulas"] = (0..n)
+                .map(|i| serde_json::json!({"name": format!("f{i}"), "expr": if i + 1 < n { format!("f{}", i + 1) } else { "a".into() }}))
+                .collect();
+            d
+        };
+        assert_eq!(codes(chain(50_000)), vec!["too_many"], "refused before any per-formula work");
+        assert!(!codes(chain(MAX_LIST)).contains(&"too_many"));
+        let mut matchers = base();
+        matchers["queries"][0]["match"] =
+            (0..=MAX_LIST).map(|i| serde_json::json!({"label": "l", "op": "=~", "value": format!("v{i}")})).collect();
+        assert_eq!(codes(matchers), vec!["too_many"]);
+        let mut vars = base();
+        vars["vars"] = (0..=MAX_LIST).map(|i| (format!("v{i}"), serde_json::json!("x"))).collect::<serde_json::Map<_, _>>().into();
+        assert_eq!(codes(vars), vec!["too_many"]);
+        let mut search = serde_json::json!({"tqs": "3", "id": "x", "kind": "log_search", "time": {"from": "-1h"}});
+        search["search"] = serde_json::json!({"logs": (0..=MAX_LIST).map(|_| serde_json::json!({"field": "body", "op": "contains", "value": "x"})).collect::<Vec<_>>()});
+        assert_eq!(codes(search), vec!["too_many"]);
+    }
+
+    /// Review of #70: each formula's shape walk re-walked and re-parsed every formula it reached,
+    /// so 64 formulas that each use all earlier ones cost cubic work per request.
+    #[test]
+    fn formula_shapes_are_worked_out_once() {
+        let mut d = serde_json::json!({"tqs": "3", "id": "x", "kind": "timeseries", "time": {"from": "-1h"},
+            "queries": [{"name": "a", "metric": "m", "fn": {"op": "last"}, "agg": {"op": "sum"}}]});
+        d["formulas"] = (0..MAX_LIST)
+            .map(|i| {
+                // 60 terms (the node limit is 128), cycling through every earlier formula.
+                let terms: Vec<String> = (0..60).map(|k| if i == 0 { "a".into() } else { format!("f{}", k % i) }).collect();
+                let expr = terms.join(" + ");
+                serde_json::json!({"name": format!("f{i}"), "expr": expr})
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let problems = codes(d);
+        let took = t.elapsed();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(took < std::time::Duration::from_secs(1), "validation took {took:?}");
     }
 }

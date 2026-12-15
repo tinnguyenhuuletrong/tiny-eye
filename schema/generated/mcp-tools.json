@@ -20,12 +20,14 @@
               },
               "by": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "type": "string"
                 }
               },
               "without": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "type": "string"
                 }
@@ -125,6 +127,7 @@
               },
               "vars": {
                 "type": "object",
+                "maxProperties": 64,
                 "additionalProperties": {
                   "type": "string",
                   "maxLength": 256
@@ -141,6 +144,7 @@
               },
               "formulas": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsFormula"
                 }
@@ -328,18 +332,21 @@
               },
               "spans": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "logs": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "match": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsMatcher"
                 }
@@ -358,6 +365,7 @@
               },
               "derive": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsDerive"
                 }
@@ -390,18 +398,21 @@
             "properties": {
               "spans": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "trace": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "logs": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
@@ -518,6 +529,7 @@
           },
           "vars": {
             "type": "object",
+            "maxProperties": 64,
             "additionalProperties": {
               "type": "string",
               "maxLength": 256
@@ -534,6 +546,7 @@
           },
           "formulas": {
             "type": "array",
+            "maxItems": 64,
             "items": {
               "$ref": "#/$defs/TqsFormula"
             }
@@ -687,12 +700,14 @@
               },
               "by": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "type": "string"
                 }
               },
               "without": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "type": "string"
                 }
@@ -792,6 +807,7 @@
               },
               "vars": {
                 "type": "object",
+                "maxProperties": 64,
                 "additionalProperties": {
                   "type": "string",
                   "maxLength": 256
@@ -808,6 +824,7 @@
               },
               "formulas": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsFormula"
                 }
@@ -995,18 +1012,21 @@
               },
               "spans": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "logs": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "match": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsMatcher"
                 }
@@ -1025,6 +1045,7 @@
               },
               "derive": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsDerive"
                 }
@@ -1057,18 +1078,21 @@
             "properties": {
               "spans": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "trace": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "logs": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
@@ -1185,6 +1209,7 @@
           },
           "vars": {
             "type": "object",
+            "maxProperties": 64,
             "additionalProperties": {
               "type": "string",
               "maxLength": 256
@@ -1201,6 +1226,7 @@
           },
           "formulas": {
             "type": "array",
+            "maxItems": 64,
             "items": {
               "$ref": "#/$defs/TqsFormula"
             }
@@ -1359,12 +1385,14 @@
               },
               "by": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "type": "string"
                 }
               },
               "without": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "type": "string"
                 }
@@ -1464,6 +1492,7 @@
               },
               "vars": {
                 "type": "object",
+                "maxProperties": 64,
                 "additionalProperties": {
                   "type": "string",
                   "maxLength": 256
@@ -1480,6 +1509,7 @@
               },
               "formulas": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsFormula"
                 }
@@ -1667,18 +1697,21 @@
               },
               "spans": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "logs": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "match": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsMatcher"
                 }
@@ -1697,6 +1730,7 @@
               },
               "derive": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsDerive"
                 }
@@ -1729,18 +1763,21 @@
             "properties": {
               "spans": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "trace": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }
               },
               "logs": {
                 "type": "array",
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/$defs/TqsCond"
                 }

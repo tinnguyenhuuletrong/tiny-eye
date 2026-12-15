@@ -569,6 +569,7 @@ The engine's internal result is `(output, t, key, value)` rows, which is what th
 | `id`, `name` | bad or duplicate names; `time` is reserved | V09 |
 | `time`, `time_order`, `step`, `too_many_points` | time problems | V03–V06 |
 | `queries`, `source` | 0 or > 10 queries; not exactly one of metric/spans/logs | V07, V08, V10 |
+| `too_many` | a list (formulas, vars, matchers, conditions, derives, group labels) longer than 64; reported alone | V37 |
 | `metric`, `label`, `op`, `regex`, `var` | selection problems | V16–V19, V36 |
 | `fn`, `window`, `q` | function problems | V11–V15 |
 | `agg`, `then`, `derive`, `having`, `offset` | shaping problems | V25, V26, V32, V33 |
@@ -668,7 +669,7 @@ Validation errors return all problem codes with JSON paths (§8.12) V01–V36. T
 - ingest-time redaction of known secret attributes (`authorization`, `cookie`, `password`, `token`, `api_key`) U;
 - erasure rewrites files then swaps them (§6.3) U.
 - **Limits:**
-- ≤ 10 queries, ≤ 11,000 points per series, regex ≤ 256 characters, formula ≤ 512 characters, `in` ≤ 100 values, `limit` ≤ 5,000;
+- ≤ 10 queries, ≤ 64 items in any other list (formulas, vars, matchers, conditions, derives, group labels; an `in` value list keeps its own limit below), ≤ 11,000 points per series, regex ≤ 256 characters, formula ≤ 512 characters, `in` ≤ 100 values, `limit` ≤ 5,000;
 - query memory, timeout and bytes scanned are configurable U.
 - **License:** Apache-2.0, with dependency licences checked in CI.
 

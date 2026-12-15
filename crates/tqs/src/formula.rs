@@ -210,10 +210,9 @@ impl Expr {
             Expr::Ref(r) => col(r),
             Expr::Neg(e) => format!("(-{})", e.to_sql(col)),
             Expr::Bin('/', l, r) if super::mutant("division_ieee") => format!("({} / {})", l.to_sql(col), r.to_sql(col)),
-            Expr::Bin('/', l, r) => {
-                let (l, r) = (l.to_sql(col), r.to_sql(col));
-                format!("(CASE WHEN {r} = 0 THEN NULL ELSE {l} / {r} END)")
-            }
+            // The divisor is written once: pasting it twice (CASE WHEN r = 0 ...) doubled the
+            // SQL per nested division, so one small formula could ask for GBs (security #68).
+            Expr::Bin('/', l, r) => format!("({} / nullif({}, 0))", l.to_sql(col), r.to_sql(col)),
             Expr::Bin(op, l, r) => format!("({} {op} {})", l.to_sql(col), r.to_sql(col)),
             Expr::Call("clamp", a) => format!("least(greatest({}, {}), {})", a[0].to_sql(col), a[1].to_sql(col), a[2].to_sql(col)),
             Expr::Call(f, a) => format!("{f}({})", a.iter().map(|x| x.to_sql(col)).collect::<Vec<_>>().join(", ")),

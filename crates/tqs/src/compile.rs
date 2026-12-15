@@ -83,23 +83,37 @@ fn query_shape(q: &NamedQuery) -> Shape {
     }
 }
 
-fn shape_of(tqs: &Tqs, name: &str, seen: &mut Vec<String>) -> Option<Shape> {
+/// One shape walk: each formula's shape is worked out once (parsing included) and reused, so a
+/// document whose formulas all use the earlier ones costs linear work, not cubic (security #70).
+#[derive(Default)]
+struct Walk {
+    /// Formulas being worked out: a reference back to one is a cycle (no shape).
+    open: Vec<String>,
+    done: std::collections::HashMap<String, Option<Shape>>,
+}
+
+fn shape_of(tqs: &Tqs, name: &str, walk: &mut Walk) -> Option<Shape> {
     if let Some(q) = tqs.query(name) {
         return Some(query_shape(q));
     }
+    if let Some(s) = walk.done.get(name) {
+        return s.clone();
+    }
     let f = tqs.formulas.iter().find(|f| f.name == name)?;
-    if seen.contains(&f.name) {
+    if walk.open.contains(&f.name) {
         return None;
     }
-    seen.push(f.name.clone());
-    let ast = formula::parse(&f.expr).ok()?;
-    combined_shape(tqs, &ast, seen).ok()
+    walk.open.push(f.name.clone());
+    let shape = formula::parse(&f.expr).ok().and_then(|ast| combined_shape(tqs, &ast, walk).ok());
+    walk.open.pop();
+    walk.done.insert(f.name.clone(), shape.clone());
+    shape
 }
 
-fn combined_shape(tqs: &Tqs, ast: &Expr, seen: &mut Vec<String>) -> Result<Shape, String> {
+fn combined_shape(tqs: &Tqs, ast: &Expr, walk: &mut Walk) -> Result<Shape, String> {
     let mut vector: Option<Shape> = None;
     for r in ast.refs() {
-        match shape_of(tqs, &r, seen) {
+        match shape_of(tqs, &r, walk) {
             Some(Shape::Scalar) | None => {}
             Some(v) => match &vector {
                 None => vector = Some(v),
@@ -116,16 +130,17 @@ fn combined_shape(tqs: &Tqs, ast: &Expr, seen: &mut Vec<String>) -> Result<Shape
 }
 
 pub fn formula_shape(tqs: &Tqs, ast: &Expr) -> Result<(), String> {
+    let mut walk = Walk::default();
     // Two raw per-series queries of different metrics never share label sets reliably.
     let vectors: Vec<String> = ast
         .refs()
         .into_iter()
-        .filter(|r| matches!(shape_of(tqs, r, &mut vec![]), Some(Shape::Vector(s)) if s.starts_with("series:")))
+        .filter(|r| matches!(shape_of(tqs, r, &mut walk), Some(Shape::Vector(s)) if s.starts_with("series:")))
         .collect();
     if vectors.len() > 1 {
         return Err(format!("{vectors:?} are ungrouped series of different queries; add agg.by to each"));
     }
-    combined_shape(tqs, ast, &mut vec![]).map(|_| ())
+    combined_shape(tqs, ast, &mut walk).map(|_| ())
 }
 
 fn key_expr(labels_col: &str, agg: Option<&Agg>, drop_le: bool) -> String {
@@ -647,7 +662,7 @@ pub fn timeseries_sql(tqs: &Tqs, r: &Resolved) -> Result<(String, Vec<Value>)> {
             }
         });
         ctes.push(format!("q_{} AS (SELECT t, key, {expr} AS value FROM {from})", f.name));
-        let shape = combined_shape(tqs, &ast, &mut vec![]).unwrap_or(Shape::Scalar);
+        let shape = combined_shape(tqs, &ast, &mut Walk::default()).unwrap_or(Shape::Scalar);
         shapes.insert(f.name.clone(), shape);
         outputs.push((f.name.clone(), format!("SELECT t, key, value FROM q_{} WHERE value IS NOT NULL", f.name)));
     }

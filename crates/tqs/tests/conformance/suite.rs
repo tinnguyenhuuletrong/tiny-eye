@@ -1066,6 +1066,11 @@ fn validation_cases() -> Vec<(&'static str, &'static str, J)> {
         ("V34", "top", with(|j| j["top"] = json!({"n": 0}))),
         ("V35", "schema", with(|j| j["queries"][0]["fn"] = json!({"op": "predict_linear", "window": "1h"}))),
         ("V36", "metric", with(|j| j["queries"][0]["metric"] = json!("rate(x) OR 1"))),
+        (
+            "V37",
+            "too_many",
+            with(|j| j["formulas"] = json!((0..65).map(|i| json!({"name": format!("f{i}"), "expr": "a"})).collect::<Vec<_>>())),
+        ),
     ]
 }
 
