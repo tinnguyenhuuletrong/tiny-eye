@@ -53,7 +53,7 @@ export TINY_EYE_ADMIN_TOKEN=$(openssl rand -hex 32)
 ~/.tiny-eye/tiny-eye          # or --config <file> for another config folder
 ```
 
-If a named variable is not set, the node refuses to start (`auth token env ... is not set`). Tokens are loaded once at start; rotating a token means a restart. The MCP bridge reads its token the same way: `tiny-eye mcp --url ... --token-env TINY_EYE_QUERY_TOKEN`.
+If a named variable is not set, or holds fewer than 16 characters (an empty `VAR=` included), the node refuses to start (`auth token env ... is not set`, `... holds fewer than 16 characters`). Tokens are loaded once at start; rotating a token means a restart. The MCP bridge reads its token the same way: `tiny-eye mcp --url ... --token-env TINY_EYE_QUERY_TOKEN`.
 
 Give each client the narrowest scope: agents and dashboards `query`, collectors `ingest`, and only people who edit dashboards `admin`.
 
@@ -105,10 +105,12 @@ Dashboard ids double as file names; they must match `^[a-z0-9][a-z0-9_-]{0,63}$`
 | Limit | Value | Where |
 | :--- | :--- | :--- |
 | Request body | 64 MB (larger bodies get `413`) | HTTP layer |
-| Decompressed body | 256 MB (gzip and snappy; snappy's declared length is checked before allocating) | ingest receivers |
+| Decompressed body | 64 MB, the same as the request body (gzip and snappy; snappy's declared length is checked before allocating) | ingest receivers |
+| Parallel ingest decodes | one per CPU; decoding runs off the request threads | ingest receivers |
 | Regex length | 256 characters | TQS validator |
 | Points per series | 11,000 | TQS validator |
 | Queries per document | 10 | TQS validator |
+| Items in any other list (formulas, vars, conditions, ...) | 64 | TQS validator |
 | `limit` on list kinds | 5,000 (default 100) | TQS validator |
 | `in` values | 100 | TQS validator |
 | Formula | 512 characters, 128 nodes | formula parser |
@@ -122,17 +124,22 @@ The full list with problem codes is in the [TQS reference](tqs-reference.md#limi
 
 ## Ingest redaction of secret attributes
 
-At ingest, attribute values whose key looks like a secret are replaced by `<redacted>` before anything is stored. The check is case-insensitive and matches when the key equals, or ends with `.<word>` or `_<word>` for, one of:
+At ingest, attribute values whose key looks like a secret are replaced by `<redacted>` before anything is stored. The check is case-insensitive, treats `-` like `_`, and matches when the key equals, or ends with `.<word>` or `_<word>` for, one of:
 
-`authorization`, `cookie`, `set-cookie`, `password`, `passwd`, `token`, `api_key`, `apikey`, `secret`
+`authorization`, `cookie`, `password`, `passwd`, `token`, `api_key`, `apikey`, `secret`
 
-So `http.authorization`, `db_password` and `Cookie` are redacted. It applies to OTLP resource, span and log attributes (and therefore to metric labels derived from OTLP attributes), and to Loki stream labels and structured metadata. Prometheus remote-write labels and log **bodies** are not redacted. Keep secrets out of log lines at the source.
+So `http.authorization`, `db_password`, `Cookie`, `set-cookie` and `http.request.header.x-api-key` are redacted. Inside a nested value (a key-value list or an array), a key that looks like a secret is redacted the same way. It applies to OTLP resource, span and log attributes (and therefore to metric labels derived from OTLP attributes), and to Loki stream labels and structured metadata. Prometheus remote-write labels and log **bodies** are not redacted. Keep secrets out of log lines at the source.
 
 ## MCP and prompt injection
 
 `POST /mcp` and the stdio bridge `tiny-eye mcp` run each tool call as the operation's HTTP request with the caller's token, so an agent gets exactly the API's validation and the token's scope. `tools/list` shows only the tools the token may use. Every tool needs `query` except `save_panel` (`admin`); give agents `query` unless they should save panels.
 
-`/mcp` refuses a request whose `Origin` header is neither a loopback origin nor `server.public_url` (`403`), so a web page in your browser cannot drive a node on your machine (DNS rebinding).
+Browser requests are checked on **every** route, before auth (`403`), so a web page in your browser cannot drive a node on your machine:
+
+- an `Origin` header must be a loopback origin, `server.public_url`, or the node's own address (same host and port as `Host`, which is what the web UI sends). This stops cross-site form and `no-cors` posts, for example to the ingest routes.
+- with auth off, the `Host` header must be `localhost`, an IP address or the host of `server.public_url`. A page whose own DNS name was rebound to `127.0.0.1` sends that name as `Host`, so it is refused (DNS rebinding). With auth on, such a page has no token to send. If you reach a node with auth off by another DNS name, set `server.public_url` to it, or turn auth on.
+
+The web UI cannot be framed by another site (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
 
 Telemetry may contain text written by anyone (log lines, span names, attribute values). To limit prompt injection, the bridge never returns telemetry as tool prose. Every result is wrapped in a delimited data block:
 

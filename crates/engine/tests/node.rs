@@ -114,6 +114,30 @@ async fn arena_limit_refuses_with_overload() {
     assert!(matches!(r, Err(engine::IngestError::Overloaded)), "{r:?}");
 }
 
+/// Security #74: the limit was read, then charged after the WAL write, so requests in flight
+/// together all passed the same stale check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn arena_limit_holds_under_concurrent_ingest() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = now_ms();
+    let probe = Node::open(config(&dir.path().join("probe"), &[])).await.unwrap();
+    probe.ingest(counter_rows(20, 20, now)).await.unwrap();
+    let per_request = probe.hot_bytes();
+    let limit = per_request * 3;
+    let node = Node::open(config(&dir.path().join("node"), &[("INGEST__ARENA_LIMIT", &format!("{limit}B"))])).await.unwrap();
+    let tasks: Vec<_> = (0..16)
+        .map(|_| {
+            let node = node.clone();
+            tokio::spawn(async move { node.ingest(counter_rows(20, 20, now)).await })
+        })
+        .collect();
+    let mut accepted = 0;
+    for t in tasks {
+        accepted += t.await.unwrap().is_ok() as u64;
+    }
+    assert!(node.hot_bytes() <= limit, "{accepted} of 16 accepted: {} buffered bytes over the {limit} limit", node.hot_bytes());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn spans_and_logs_round_trip_through_the_lake() {
     let dir = tempfile::tempdir().unwrap();

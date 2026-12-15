@@ -241,51 +241,59 @@ fn hdr(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     h.get(name).and_then(|v| v.to_str().ok())
 }
 
+/// Decoding a body (decompress, parse, build rows) can take many times its size in memory and
+/// CPU, so it runs off the async workers and at most one per CPU at a time (security #74).
+async fn decode(f: impl FnOnce() -> anyhow::Result<Rows> + Send + 'static) -> anyhow::Result<Rows> {
+    static DECODES: std::sync::LazyLock<tokio::sync::Semaphore> =
+        std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())));
+    let _permit = DECODES.acquire().await?;
+    tokio::task::spawn_blocking(f).await?
+}
+
+/// The `Content-Encoding` and `Content-Type` of a request, owned for [`decode`].
+fn encodings(h: &HeaderMap) -> (Option<String>, Option<String>) {
+    (hdr(h, header::CONTENT_ENCODING).map(String::from), hdr(h, header::CONTENT_TYPE).map(String::from))
+}
+
 pub async fn prom_remote_write(State(st): State<AppState>, body: Bytes) -> Response {
     let (t, r) = (st.node.cfg.node.tenant.clone(), st.node.cfg.node.region.clone());
-    admit(&st, receivers::prom_remote_write(&body, &t, &r), StatusCode::NO_CONTENT).await
+    admit(&st, decode(move || receivers::prom_remote_write(&body, &t, &r)).await, StatusCode::NO_CONTENT).await
 }
 
 pub async fn otlp_metrics(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let (t, r) = (st.node.cfg.node.tenant.clone(), st.node.cfg.node.region.clone());
-    let rows = receivers::decompress(hdr(&headers, header::CONTENT_ENCODING), &body)
-        .and_then(|b| receivers::otlp_metrics(hdr(&headers, header::CONTENT_TYPE), &b, &t, &r))
-        .map(|(rows, skipped)| {
-            if skipped > 0 {
-                tracing::debug!(skipped, "OTLP points skipped (delta temporality / exponential histogram)");
-            }
-            rows
-        });
-    admit(&st, rows, StatusCode::OK).await
+    let (enc, ct) = encodings(&headers);
+    let rows = decode(move || {
+        let (rows, skipped) = receivers::otlp_metrics(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?, &t, &r)?;
+        if skipped > 0 {
+            tracing::debug!(skipped, "OTLP points skipped (delta temporality / exponential histogram)");
+        }
+        Ok(rows)
+    });
+    admit(&st, rows.await, StatusCode::OK).await
 }
 
 pub async fn otlp_traces(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let rows = receivers::decompress(hdr(&headers, header::CONTENT_ENCODING), &body)
-        .and_then(|b| receivers::otlp_traces(hdr(&headers, header::CONTENT_TYPE), &b));
-    admit(&st, rows, StatusCode::OK).await
+    let (enc, ct) = encodings(&headers);
+    let rows = decode(move || receivers::otlp_traces(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?));
+    admit(&st, rows.await, StatusCode::OK).await
 }
 
 pub async fn otlp_logs(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let rows = receivers::decompress(hdr(&headers, header::CONTENT_ENCODING), &body)
-        .and_then(|b| receivers::otlp_logs(hdr(&headers, header::CONTENT_TYPE), &b));
-    admit(&st, rows, StatusCode::OK).await
+    let (enc, ct) = encodings(&headers);
+    let rows = decode(move || receivers::otlp_logs(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?));
+    admit(&st, rows.await, StatusCode::OK).await
 }
 
 pub async fn loki_push(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let rows = receivers::decompress(hdr(&headers, header::CONTENT_ENCODING), &body).and_then(|b| receivers::loki_push(&b));
-    admit(&st, rows, StatusCode::NO_CONTENT).await
+    let (enc, _) = encodings(&headers);
+    admit(&st, decode(move || receivers::loki_push(&receivers::decompress(enc.as_deref(), &body)?)).await, StatusCode::NO_CONTENT).await
 }
 
 /// MCP over streamable HTTP (SPEC §10): one JSON-RPC message in, one JSON response out (`202`
 /// for a notification). Tool calls run in-process through the same router with the caller's
 /// `Authorization`, so they get the API's validation and that token's scopes.
 pub async fn mcp_http(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    // A browser page from another site must not drive the node through a rebound DNS name.
-    if let Some(origin) = hdr(&headers, header::ORIGIN)
-        && !crate::origin_allowed(origin, &st.node.cfg.server.public_url)
-    {
-        return (StatusCode::FORBIDDEN, "Origin not allowed\n").into_response();
-    }
     let rpc_error =
         |code: i64, message: &str| Json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}}));
     let msg: serde_json::Value = match serde_json::from_slice(&body) {

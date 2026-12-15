@@ -24,20 +24,42 @@ const STALE_NAN: u64 = 0x7ff0_0000_0000_0002;
 /// OTLP `DataPointFlags.FLAG_NO_RECORDED_VALUE`.
 const NO_RECORDED_VALUE: u32 = 1;
 
-/// Attribute keys whose values are replaced at ingest (SPEC §11).
-const SECRET_KEYS: &[&str] = &["authorization", "cookie", "set-cookie", "password", "passwd", "token", "api_key", "apikey", "secret"];
+/// Attribute keys whose values are replaced at ingest (SPEC §11). A key matches when it is one
+/// of these or ends with one after `.`, `_` or `-` (header names use `-`: `x-api-key`).
+const SECRET_KEYS: &[&str] = &["authorization", "cookie", "password", "passwd", "token", "api_key", "apikey", "secret"];
+
+fn is_secret(key: &str) -> bool {
+    let k = key.to_ascii_lowercase().replace('-', "_");
+    SECRET_KEYS.iter().any(|s| k == *s || k.ends_with(&format!(".{s}")) || k.ends_with(&format!("_{s}")))
+}
 
 fn redact(key: &str, value: String) -> String {
-    let k = key.to_ascii_lowercase();
-    if SECRET_KEYS.iter().any(|s| k == *s || k.ends_with(&format!(".{s}")) || k.ends_with(&format!("_{s}"))) {
-        "<redacted>".into()
-    } else {
-        value
+    if is_secret(key) { "<redacted>".into() } else { value }
+}
+
+/// A nested value with every secret-named key inside it redacted (security #77).
+fn scrub(v: &any_value::Value) -> any_value::Value {
+    use any_value::Value::{ArrayValue, KvlistValue, StringValue};
+    let any = |a: &AnyValue, secret: bool| AnyValue {
+        value: if secret { Some(StringValue("<redacted>".into())) } else { a.value.as_ref().map(scrub) },
+    };
+    match v {
+        KvlistValue(l) => KvlistValue(opentelemetry_proto::tonic::common::v1::KeyValueList {
+            values: l
+                .values
+                .iter()
+                .map(|kv| KeyValue { value: kv.value.as_ref().map(|a| any(a, is_secret(&kv.key))), ..kv.clone() })
+                .collect(),
+        }),
+        ArrayValue(a) => {
+            ArrayValue(opentelemetry_proto::tonic::common::v1::ArrayValue { values: a.values.iter().map(|x| any(x, false)).collect() })
+        }
+        other => other.clone(),
     }
 }
 
-/// Largest decompressed request body; a small compressed body cannot expand past this.
-pub const MAX_DECOMPRESSED: usize = 256 << 20;
+/// Largest decompressed request body: no more than a client may send uncompressed (security #74).
+pub const MAX_DECOMPRESSED: usize = crate::BODY_LIMIT;
 
 /// Snappy block decode with the declared length checked before allocating.
 fn snappy(body: &[u8]) -> Result<Vec<u8>> {
@@ -189,7 +211,7 @@ fn any_to_string(v: &Option<AnyValue>) -> String {
         Some(any_value::Value::IntValue(i)) => i.to_string(),
         Some(any_value::Value::DoubleValue(d)) => d.to_string(),
         Some(any_value::Value::BytesValue(b)) => b.iter().map(|x| format!("{x:02x}")).collect(),
-        Some(other) => serde_json::to_string(&format!("{other:?}")).unwrap_or_default(),
+        Some(other) => serde_json::to_string(&format!("{:?}", scrub(other))).unwrap_or_default(),
     }
 }
 
@@ -508,6 +530,41 @@ fn hex16(h: &str) -> Option<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use opentelemetry_proto::tonic::common::v1::KeyValueList;
+
+    /// Security #74: a small gzip body could expand to 4x the request limit before decoding.
+    #[test]
+    fn gzip_cannot_expand_past_the_body_limit() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let zeros = vec![0u8; 1 << 20];
+        for _ in 0..(crate::BODY_LIMIT >> 20) + 1 {
+            gz.write_all(&zeros).expect("write");
+        }
+        let body = gz.finish().expect("gzip");
+        assert!(body.len() < 1 << 20, "a small request on the wire: {} bytes", body.len());
+        assert!(decompress(Some("gzip"), &body).is_err(), "expands past BODY_LIMIT, so it is refused");
+    }
+
+    /// Security #77: header-style keys use `-`, and secrets can sit inside nested values.
+    #[test]
+    fn redaction_covers_header_keys_and_nested_values() {
+        for k in ["http.request.header.x-api-key", "http.request.header.x-auth-token", "X-Api-Key", "db.password", "client_secret"] {
+            assert_eq!(redact(k, "s3cr3t".into()), "<redacted>", "{k}");
+        }
+        assert_eq!(redact("http.request.header.x-request-id", "abc".into()), "abc");
+        let kv = |k: &str, v: any_value::Value| KeyValue { key: k.into(), value: Some(AnyValue { value: Some(v) }), ..Default::default() };
+        let nested = kv(
+            "http.request.headers",
+            any_value::Value::KvlistValue(KeyValueList {
+                values: vec![kv("authorization", any_value::Value::StringValue("Bearer s3cr3t".into()))],
+            }),
+        );
+        let out = attrs(&[nested]);
+        let v = out.get("http.request.headers").expect("kept");
+        assert!(!v.contains("s3cr3t"), "nested secret leaked: {v}");
+    }
 
     #[test]
     fn remote_write_round_trip() {

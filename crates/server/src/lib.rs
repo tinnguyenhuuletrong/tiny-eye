@@ -137,10 +137,22 @@ fn oauth(cfg: &Config) -> anyhow::Result<Option<Arc<mcp_oauth::OAuth<mcp_oauth::
     Ok(Some(mcp_oauth::OAuth::new(settings, accounts)?))
 }
 
+/// Shortest accepted bearer token.
+const MIN_TOKEN_LEN: usize = 16;
+
 fn load_tokens(cfg: &Config) -> anyhow::Result<HashMap<String, Vec<Scope>>> {
+    load_tokens_from(cfg, |name| std::env::var(name))
+}
+
+fn load_tokens_from(cfg: &Config, env: impl Fn(&str) -> Result<String, std::env::VarError>) -> anyhow::Result<HashMap<String, Vec<Scope>>> {
     let mut out = HashMap::new();
     for t in &cfg.auth.tokens {
-        let token = std::env::var(&t.token_env).map_err(|_| anyhow::anyhow!("auth token env {} is not set", t.token_env))?;
+        let token = env(&t.token_env).map_err(|_| anyhow::anyhow!("auth token env {} is not set", t.token_env))?;
+        // An empty value (`VAR=`, or an undefined `${VAR}` in a compose file) would make
+        // `Bearer ` with nothing after it a valid token (security #73).
+        if token.trim().len() < MIN_TOKEN_LEN {
+            anyhow::bail!("auth token env {} holds fewer than {MIN_TOKEN_LEN} characters", t.token_env);
+        }
         let scopes = t
             .scopes
             .iter()
@@ -216,8 +228,51 @@ impl mcp::Backend for Local {
     }
 }
 
+/// The host part of a `Host` header or an origin's authority, lowercase, without the port.
+fn host_name(authority: &str) -> String {
+    let h = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => {
+            authority.rsplit_once(':').map_or(authority, |(h, port)| if port.bytes().all(|b| b.is_ascii_digit()) { h } else { authority })
+        }
+    };
+    h.to_ascii_lowercase()
+}
+
+/// Why a browser request must be refused before auth (security #69), if it must:
+/// - an `Origin` that is not loopback, `server.public_url`, or the page the node serves itself
+///   (same host and port as `Host`): a cross-site form or no-cors POST;
+/// - with auth off, a `Host` that is a DNS name other than `localhost` and the host of
+///   `server.public_url`: a page whose own name was rebound to this node. An IP address cannot
+///   be rebound, and with auth on a page has no token to send.
+fn browser_refusal(headers: &axum::http::HeaderMap, public_url: &str, auth_off: bool) -> Option<&'static str> {
+    let get = |n: axum::http::header::HeaderName| headers.get(n).and_then(|v| v.to_str().ok());
+    let host = get(axum::http::header::HOST);
+    if let Some(origin) = get(axum::http::header::ORIGIN) {
+        let own = host.is_some_and(|h| {
+            let o = origin.trim_end_matches('/');
+            o.strip_prefix("http://").or_else(|| o.strip_prefix("https://")).is_some_and(|a| a.eq_ignore_ascii_case(h))
+        });
+        if !own && !origin_allowed(origin, public_url) {
+            return Some("Origin not allowed\n");
+        }
+    }
+    if auth_off && let Some(h) = host {
+        let name = host_name(h);
+        let public = public_url.split_once("://").map(|(_, rest)| host_name(rest.split('/').next().unwrap_or_default()));
+        if name != "localhost" && name.parse::<std::net::IpAddr>().is_err() && public.as_deref() != Some(name.as_str()) {
+            return Some("auth is off, so only localhost, an IP address or server.public_url may be used as the Host\n");
+        }
+    }
+    None
+}
+
 /// Bearer-token auth (SPEC §11): each operation's `x-scope` must be granted; `admin` grants all.
 pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    let auth_off = st.tokens.is_empty() && st.oauth.is_none();
+    if let Some(why) = browser_refusal(req.headers(), &st.node.cfg.server.public_url, auth_off) {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok());
     let caller = st.caller(header);
     let need = required_scope(req.method().as_str(), req.uri().path());
@@ -268,6 +323,18 @@ mod tests {
         assert_eq!(required_scope("GET", "/"), Scope::Public, "the UI shell is public");
         assert_eq!(required_scope("GET", "/assets/index-abc.js"), Scope::Public);
         assert_eq!(required_scope("POST", "/"), Scope::Admin);
+    }
+
+    /// Security #73: a token variable that is set but empty made `Bearer ` (nothing after) a token.
+    #[test]
+    fn empty_or_short_tokens_refuse_to_start() {
+        let mut cfg = Config::from_layers(None, &[]).expect("defaults");
+        cfg.auth.tokens = vec![engine::config::TokenSpec { token_env: "T".into(), scopes: vec![engine::config::Scope::Admin] }];
+        for bad in ["", "   ", "short"] {
+            assert!(load_tokens_from(&cfg, |_| Ok(bad.into())).is_err(), "{bad:?} must not become a token");
+        }
+        let good = load_tokens_from(&cfg, |_| Ok("0123456789abcdef".into())).expect("16 characters");
+        assert!(good.contains_key("0123456789abcdef"));
     }
 
     #[test]
