@@ -29,18 +29,15 @@ pub fn series_id(tenant: &str, region: &str, metric: &str, labels: &Labels) -> u
 /// Version of the masking rules below; stored next to every hash.
 pub const PATTERN_VERSION: u8 = 1;
 
-static MASKS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
-    [
-        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", // UUID
-        r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b",                                        // IPv4[:port]
-        r"\b[0-9a-fA-F]{8,}\b",                                                         // hex runs
-        r#""[^"]*""#,                                                                   // quoted strings
-        r"\d+(?:\.\d+)?",                                                               // numbers
-    ]
-    .iter()
-    .map(|r| regex::Regex::new(r).expect("static regex"))
-    .collect()
-});
+const UUID: &str = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const IPV4_AND_PORT: &str = r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b";
+const HEX_RUN: &str = r"\b[0-9a-fA-F]{8,}\b";
+const QUOTED: &str = r#""[^"]*""#;
+const NUMBER: &str = r"\d+(?:\.\d+)?";
+
+/// In this order: a UUID or address is masked whole, before its numbers.
+static MASKS: LazyLock<Vec<regex::Regex>> =
+    LazyLock::new(|| [UUID, IPV4_AND_PORT, HEX_RUN, QUOTED, NUMBER].iter().map(|r| regex::Regex::new(r).expect("static regex")).collect());
 
 /// Fixed, versioned masking: variable parts become `<*>`.
 pub fn mask(body: &str) -> String {

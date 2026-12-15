@@ -1,16 +1,6 @@
 //! One node in `--role=all` mode (SPEC §3): ingest, coordinator and query in one process.
-//!
-//! Write path (SPEC §5.1):
-//!   rows → Arrow batches → WAL (fsync, group commit) → in-memory DuckDB "hot" table tagged
-//!   with the open flush sequence → ack. Every `flush_interval` / `flush_bytes` the open
-//!   sequence is sealed, exported per (table, hour) sorted by DuckDB, written by our Parquet
-//!   writer (bloom, encodings), PUT, and one envelope is committed with If-None-Match.
-//! Coordinator (SPEC §6): every `checkpoint_interval` pending envelopes are applied to DuckLake
-//!   in one transaction (idempotent through `applied_envelopes`); hourly compaction swaps
-//!   L0 → L1 atomically; retention drops expired files and DuckLake deletes the objects.
-//! Read path (SPEC §7): queries read views that union the lake with hot rows whose sequence is
-//!   above this node's committed watermark, so a row is counted exactly once (E7), and with the
-//!   catalog copies of the other nodes sharing storage (see `fleet.rs`).
+//! Rows go to the WAL and a hot table tagged with the open sequence; a flush writes Parquet and
+//! one envelope (SPEC §5.1). Views count each row once: lake + hot rows above the watermark (E7).
 
 use crate::config::{Config, Durability};
 use crate::metrics::Metrics;
@@ -86,6 +76,12 @@ pub struct Envelope {
     pub files: Vec<FileEntry>,
 }
 
+struct LakeFile {
+    url: String,
+    hour: i64,
+    l0: bool,
+}
+
 struct OpenBatch {
     bytes: u64,
     rows: u64,
@@ -93,8 +89,10 @@ struct OpenBatch {
     series_seen: HashSet<u64>,
 }
 
-/// Hot rows per sealed sequence: (bytes, committed_at once the catalog has them).
-type Sealed = BTreeMap<i64, (u64, Option<Instant>)>;
+struct SealedSeq {
+    bytes: u64,
+    in_catalog_since: Option<Instant>,
+}
 
 pub struct Node {
     pub cfg: Config,
@@ -104,37 +102,26 @@ pub struct Node {
     pub shared: Store,
     pub metrics: Metrics,
     pub epoch: i64,
-    /// Root connection: owns the in-memory database (hot tables, views) and the lake attach.
     root: Mutex<Connection>,
-    /// Appends to hot tables.
     writer: Arc<Mutex<Connection>>,
-    /// The open flush sequence. Ingest holds it shared; sealing takes it exclusively so no
-    /// append can land in a sequence after it was exported.
+    /// Ingest holds it shared; sealing takes it exclusively, so no append lands after export.
     seq: RwLock<i64>,
     open: Mutex<OpenBatch>,
-    sealed: Mutex<Sealed>,
+    sealed: Mutex<BTreeMap<i64, SealedSeq>>,
     hot_bytes: std::sync::atomic::AtomicU64,
     wal: Option<Wal>,
     pool: Arc<Mutex<Vec<Connection>>>,
     pool_gate: Arc<Semaphore>,
-    /// Sealed sequences not yet written to object storage, oldest first. A newer sequence is
-    /// never written while one of these is pending: the watermark is `max(seq_to)`, so a later
-    /// commit would hide (and release) the rows of an earlier, unwritten sequence.
+    /// Nothing newer is written while one is pending: the watermark is `max(seq_to)`, so a later
+    /// commit would hide the rows of an earlier one.
     unflushed: Mutex<std::collections::BTreeSet<i64>>,
-    /// WAL segments of earlier processes whose rows were replayed into a sequence of this one;
-    /// deleted once that sequence is in object storage (replay never copies, so a crash during
-    /// replay cannot duplicate rows).
+    /// Old WAL segments, deleted once the sequence they were replayed into is in object storage.
     replay_sources: Mutex<BTreeMap<i64, Vec<std::path::PathBuf>>>,
-    /// Serialises flushes (the flusher task and `flush_now` from tests/benchmarks).
     flush_lock: tokio::sync::Mutex<()>,
-    /// Serialises catalog writes (single coordinator: checkpoint, compaction, retention) and
-    /// publishing the catalog copy.
     pub(crate) catalog_lock: tokio::sync::Mutex<()>,
-    /// Other nodes' attached catalog copies (see `fleet.rs`).
     pub(crate) fleet: tokio::sync::Mutex<crate::fleet::State>,
     /// Snapshot of this process's last publish.
     pub(crate) published: Mutex<Option<i64>>,
-    /// Materialized dashboard panels (see `materialize.rs`).
     pub(crate) mat: crate::materialize::Registry,
 }
 
@@ -148,12 +135,9 @@ fn with_seq(batch: &RecordBatch, seq: i64) -> Result<RecordBatch> {
     Ok(RecordBatch::try_new(Arc::new(Schema::new(fields)), cols)?)
 }
 
-/// The interrupt handle of a leased connection, shared by the lease and its caller. Whoever
-/// takes it first wins: the caller to interrupt, the lease to disarm it before the connection
-/// goes back to the pool (so a late interrupt can never hit the next query on it).
+/// Whoever takes the handle first wins: the caller to interrupt, the lease to disarm it.
 type InterruptSlot = Arc<Mutex<Option<Arc<duckdb::InterruptHandle>>>>;
 
-/// A pooled query connection on loan; returned to the pool on drop (then the permit is freed).
 struct Lease {
     conn: Option<Connection>,
     pool: Arc<Mutex<Vec<Connection>>>,
@@ -167,9 +151,7 @@ impl Drop for Lease {
             h.take();
         }
         if let Some(c) = self.conn.take() {
-            // A panic or interrupt can leave a transaction open; the next user must start clean.
-            // A pending interrupt fails the first ROLLBACK (and is cleared by it), so try twice;
-            // an error with no transaction open is harmless.
+            // A panic or interrupt can leave a transaction open; a pending interrupt fails one ROLLBACK.
             if c.execute_batch("ROLLBACK").is_err() {
                 let _ = c.execute_batch("ROLLBACK");
             }
@@ -180,26 +162,22 @@ impl Drop for Lease {
     }
 }
 
-/// Arena bytes reserved by one ingest, given back on drop unless the batch took them over.
-struct Reserved<'a> {
+struct ArenaReservation<'a> {
     hot: &'a std::sync::atomic::AtomicU64,
     bytes: u64,
 }
 
-impl Drop for Reserved<'_> {
+impl Drop for ArenaReservation<'_> {
     fn drop(&mut self) {
         self.hot.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
-/// See [`Node::with_conn`].
 struct InterruptOnDrop(InterruptSlot);
 
 impl Drop for InterruptOnDrop {
     fn drop(&mut self) {
-        // Interrupt while the slot is locked: the lease must take the slot before it returns the
-        // connection, so it cannot hand it to the next query until the interrupt has landed (and
-        // its ROLLBACK absorbs it). Interrupting after unlocking could hit the next query (#79).
+        // Under the lock: the lease cannot return the connection before the interrupt has landed.
         if let Ok(mut slot) = self.0.lock()
             && let Some(h) = slot.take()
         {
@@ -208,8 +186,6 @@ impl Drop for InterruptOnDrop {
     }
 }
 
-/// DuckLake refuses a catalog whose stored DATA_PATH is not the one given: say why that happens
-/// here and what to do, instead of DuckLake's message.
 fn prefix_changed(e: &anyhow::Error, catalog: &str, data_path: &str) -> Option<anyhow::Error> {
     let text = format!("{e:#}");
     let old = text.split("does not match existing data path in the catalog \"").nth(1)?.split('"').next()?;
@@ -220,8 +196,6 @@ fn prefix_changed(e: &anyhow::Error, catalog: &str, data_path: &str) -> Option<a
     ))
 }
 
-/// DuckDB's "Conflicting lock is held in <program> (PID n)" when a second process opens one of
-/// this node's files: name the holder and say what a second node needs of its own.
 fn lock_conflict(e: &anyhow::Error, file: &str) -> Option<anyhow::Error> {
     let text = format!("{e:#}");
     let held = text.split("Conflicting lock is held in ").nth(1)?;
@@ -236,12 +210,36 @@ fn lock_conflict(e: &anyhow::Error, file: &str) -> Option<anyhow::Error> {
     ))
 }
 
+/// Derived data: an unusable file is moved aside, unless another process holds it.
+fn attach_materialized(root: &Connection, path: &str, epoch: i64) -> Result<()> {
+    if path.is_empty() {
+        root.execute_batch("ATTACH ':memory:' AS mat")?;
+        return Ok(());
+    }
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let attach = format!("ATTACH {} AS mat", sql_str(path));
+    if let Err(e) = root.execute_batch(&attach) {
+        if let Some(held) = lock_conflict(&anyhow!(e.to_string()), path) {
+            return Err(held);
+        }
+        let aside = format!("{path}.broken-{epoch}");
+        tracing::warn!(path = %path, moved_to = %aside, error = %e, "materialized panels file unusable; starting a new one");
+        let _ = std::fs::rename(path, &aside);
+        let _ = std::fs::remove_file(format!("{path}.wal"));
+        root.execute_batch(&attach).with_context(|| format!("opening {path}"))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn sql_str(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
 impl Node {
-    /// Open storage and catalog, create tables and views, replay the WAL.
     pub async fn open(cfg: Config) -> Result<Arc<Node>> {
         let shared = Store::from_config(&cfg)?;
         let store = shared.scoped(&cfg.node.prefix());
@@ -280,34 +278,12 @@ impl Node {
             let explained = lock_conflict(&e, &catalog).or_else(|| prefix_changed(&e, &catalog, &data_path));
             return Err(explained.unwrap_or(e));
         }
-        // Downloaded catalog copies of other nodes are only valid for this process. Cleared once
-        // the catalog is ours, so a second node started on the same catalog leaves them alone.
+        // Valid for one process only; cleared after the attach, so a second node leaves them alone.
         let fleet_dir = std::path::Path::new(&cfg.fleet.dir).join(&cfg.node.id);
         let _ = std::fs::remove_dir_all(&fleet_dir);
         std::fs::create_dir_all(&fleet_dir).with_context(|| format!("creating {}", fleet_dir.display()))?;
         root.execute_batch(APPLIED_DDL)?;
-        let mat_path = &cfg.materialize.path;
-        if mat_path.is_empty() {
-            root.execute_batch("ATTACH ':memory:' AS mat")?;
-        } else {
-            if let Some(parent) = std::path::Path::new(mat_path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            // Derived data: a file that cannot be opened is moved aside and started again, unless
-            // another process holds it: moving a live file aside would break that process.
-            if let Err(e) = root.execute_batch(&format!("ATTACH {} AS mat", sql_str(mat_path))) {
-                if let Some(held) = lock_conflict(&anyhow!(e.to_string()), mat_path) {
-                    return Err(held);
-                }
-                let aside = format!("{mat_path}.broken-{epoch}");
-                tracing::warn!(path = %mat_path, moved_to = %aside, error = %e, "materialized panels file unusable; starting a new one");
-                let _ = std::fs::rename(mat_path, &aside);
-                let _ = std::fs::remove_file(format!("{mat_path}.wal"));
-                root.execute_batch(&format!("ATTACH {} AS mat", sql_str(mat_path))).with_context(|| format!("opening {mat_path}"))?;
-            }
-        }
+        attach_materialized(&root, &cfg.materialize.path, epoch)?;
         root.execute_batch(crate::materialize::DDL)?;
         for t in Table::ALL {
             root.execute_batch(&t.ddl(&format!("lake.{}", t.name())))?;
@@ -351,9 +327,7 @@ impl Node {
         Ok(node)
     }
 
-    /// Views the TQS compiler reads: lake ∪ hot rows above the committed watermark ∪ the tables
-    /// of every attached other-node catalog in `others` (aliases this node generated). Replaced
-    /// in one transaction, so a query sees either the old or the new set.
+    /// Views the TQS compiler reads. Replaced in one transaction: a query sees the old or new set.
     pub(crate) fn create_views(conn: &Connection, node_id: &str, epoch: i64, others: &[String]) -> Result<()> {
         let wm = format!(
             "(SELECT coalesce(max(seq_to), 0) FROM lake.applied_envelopes WHERE node_id = {} AND node_epoch = {epoch})",
@@ -396,9 +370,6 @@ impl Node {
         Ok(c)
     }
 
-    // ------------------------------------------------------------------ ingest
-
-    /// Admit, persist per the durability mode, then return (= acknowledge).
     pub async fn ingest(&self, mut rows: Rows) -> Result<(), IngestError> {
         if rows.is_empty() {
             return Ok(());
@@ -415,16 +386,13 @@ impl Node {
             self.metrics.rejected_out_of_bounds.fetch_add(dropped as u64, Ordering::Relaxed);
         }
 
-        // The oldest sample: if it is at or before the materialized horizon when the rows become
-        // visible (below), stored steps change (see materialize.rs).
         let oldest_point = rows.points.iter().map(|p| p.timestamp_ms).min();
 
         let seq_guard = self.seq.read().await;
         let seq = *seq_guard;
         {
             let open = self.open.lock().map_err(|_| IngestError::Internal(anyhow!("open lock poisoned")))?;
-            // Only filter here; the ids are marked seen after the append succeeds, so a refused or
-            // failed request does not hide its series rows from the retry.
+            // Marked seen only after the append succeeds, so a failed request's retry keeps them.
             let mut in_request = HashSet::new();
             rows.series.retain(|s| !open.series_seen.contains(&s.series_id) && in_request.insert(s.series_id));
         }
@@ -451,11 +419,8 @@ impl Node {
         }
         let bytes: u64 = batches.iter().map(|(_, b)| b.get_array_memory_size() as u64).sum();
         let nrows: u64 = batches.iter().map(|(_, b)| b.num_rows() as u64).sum();
-        // Reserve the bytes in the same step as the check, so requests in flight together cannot
-        // all pass one stale reading (security #74). Until the rows are counted in the open batch,
-        // the reservation is given back on any way out: an error, or a cancelled request (a client
-        // that disconnects, a gRPC deadline) dropping this future.
-        let mut reserved = Reserved { hot: &self.hot_bytes, bytes };
+        // Reserve with the check, so concurrent requests cannot all pass one stale reading.
+        let mut reservation = ArenaReservation { hot: &self.hot_bytes, bytes };
         if self.hot_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes > self.cfg.ingest.arena_limit.0 {
             self.metrics.rejected_overload.fetch_add(nrows, Ordering::Relaxed);
             return Err(IngestError::Overloaded);
@@ -488,16 +453,14 @@ impl Node {
         {
             let mut open = self.open.lock().map_err(|_| IngestError::Internal(anyhow!("open lock poisoned")))?;
             open.bytes += bytes;
-            reserved.bytes = 0; // counted in the open batch now: a flush frees it
+            reservation.bytes = 0;
             open.rows += nrows;
             open.series_seen.extend(new_series);
         }
         for (t, n) in counts {
             self.metrics.ingested(t, n);
         }
-        // Only once the rows are visible, so the recompute cannot run before they are, and against
-        // a fresh clock: a tick that read before the rows were visible started earlier than this
-        // check, so its horizon is no newer than the one used here.
+        // A fresh clock after the rows are visible, so no materialize tick can miss them.
         if let Some(t) = oldest_point
             && t <= now_ms() - self.cfg.materialize.settle.ms()
         {
@@ -507,14 +470,12 @@ impl Node {
         Ok(())
     }
 
-    /// Rows of WAL segments that never reached object storage go back into the open batch.
     async fn replay_wal(&self) -> Result<()> {
         let dir = std::path::Path::new(&self.cfg.ingest.wal_dir);
         let leftovers = Wal::leftovers(dir)?;
         if leftovers.is_empty() {
             return Ok(());
         }
-        // A segment whose envelope was already committed is skipped: (epoch, seq) recorded.
         let committed: HashSet<(i64, i64)> = {
             let conn = self.lake_conn()?;
             let mut stmt = conn.prepare("SELECT node_epoch, seq_to FROM lake.applied_envelopes WHERE node_id = ?")?;
@@ -526,15 +487,14 @@ impl Node {
             if epoch == self.epoch {
                 continue;
             }
-            let done = committed.contains(&(epoch, seq))
+            let already_committed = committed.contains(&(epoch, seq))
                 || pending.iter().any(|e| e.node_id == self.cfg.node.id && e.node_epoch == epoch && e.seq_to == seq);
-            if !done {
+            if !already_committed {
                 let recs = Wal::read(&path).with_context(|| format!("replaying {}", path.display()))?;
                 let seq_now = *self.seq.read().await;
                 let conn = self.writer.lock().map_err(|_| anyhow!("writer lock poisoned"))?;
                 let (mut bytes, mut rows) = (0u64, 0u64);
                 for (t, b) in recs {
-                    // Replayed samples may be late for stored points (the note is in memory only).
                     if t == Table::MetricsPoints
                         && let Some(c) = b.column_by_name("timestamp_ms").and_then(|c| c.as_any().downcast_ref::<Int64Array>())
                         && let Some(min) = arrow::compute::min(c)
@@ -553,7 +513,6 @@ impl Node {
                 self.hot_bytes.fetch_add(bytes, Ordering::Relaxed);
                 drop(open);
                 drop(conn);
-                // Keep the old segment until `seq_now` is in object storage (see replay_sources).
                 self.replay_sources.lock().map_err(|_| anyhow!("replay lock poisoned"))?.entry(seq_now).or_default().push(path);
             } else {
                 std::fs::remove_file(&path)?;
@@ -565,16 +524,12 @@ impl Node {
         Ok(())
     }
 
-    // ------------------------------------------------------------------ flush
-
     pub fn flush_due(&self) -> bool {
         let Ok(open) = self.open.lock() else { return false };
         open.rows > 0 && (open.bytes >= self.cfg.ingest.flush_bytes.0 || open.opened.elapsed() >= self.cfg.ingest.flush_interval.0)
     }
 
-    /// Seal the open sequence and write it to object storage with its envelope. Sequences that
-    /// failed earlier are written first, in order; while one keeps failing nothing newer is
-    /// sealed (ingest continues into the open batch until the arena limit answers 429).
+    /// Earlier failed sequences go first; while one keeps failing, nothing newer is sealed.
     pub async fn flush_now(&self) -> Result<Option<Envelope>> {
         let _g = self.flush_lock.lock().await;
         let mut last = None;
@@ -595,20 +550,18 @@ impl Node {
             }
         };
         if let Some((seq, bytes)) = sealed {
-            self.sealed.lock().map_err(|_| anyhow!("sealed lock poisoned"))?.insert(seq, (bytes, None));
+            self.sealed.lock().map_err(|_| anyhow!("sealed lock poisoned"))?.insert(seq, SealedSeq { bytes, in_catalog_since: None });
             self.unflushed.lock().map_err(|_| anyhow!("unflushed lock poisoned"))?.insert(seq);
             last = Some(self.write_sequence(seq).await?);
         }
         Ok(last)
     }
 
-    /// The envelope key (under the node's prefix) is deterministic per (epoch, sequence), so the
-    /// create-only PUT turns a retry after a lost response into a no-op instead of a second commit.
+    /// Deterministic, so the create-only PUT makes a retry after a lost response a no-op.
     fn envelope_key(&self, seq: i64) -> String {
         format!("commits/{:013}-{seq:012}.json", self.epoch)
     }
 
-    /// Export one sealed sequence per (table, hour), write it, and commit its envelope.
     async fn write_sequence(&self, seq: i64) -> Result<Envelope> {
         let started = Instant::now();
         let conn = self.lake_conn()?;
@@ -673,8 +626,6 @@ impl Node {
         tracing::debug!(seq, files = env.files.len(), ms = started.elapsed().as_millis() as u64, "flushed");
         Ok(env)
     }
-
-    // ------------------------------------------------------------------ coordinator
 
     async fn pending_envelopes(&self) -> Result<Vec<(String, Envelope)>> {
         let mut keys = self.store.list("commits/").await?;
@@ -744,8 +695,8 @@ impl Node {
         {
             let mut sealed = self.sealed.lock().map_err(|_| anyhow!("sealed lock poisoned"))?;
             for env in pending.iter().filter(|e| e.node_id == self.cfg.node.id && e.node_epoch == self.epoch) {
-                for (_, v) in sealed.range_mut(..=env.seq_to) {
-                    v.1.get_or_insert(now);
+                for (_, s) in sealed.range_mut(..=env.seq_to) {
+                    s.in_catalog_since.get_or_insert(now);
                 }
             }
         }
@@ -757,12 +708,11 @@ impl Node {
         Ok(applied)
     }
 
-    /// Drop hot rows whose sequence the catalog has had for longer than `hot_grace`.
     fn release_hot(&self) -> Result<()> {
         let grace = self.cfg.coordinator.hot_grace.0;
         let upto = {
             let sealed = self.sealed.lock().map_err(|_| anyhow!("sealed lock poisoned"))?;
-            sealed.iter().take_while(|(_, (_, c))| c.is_some_and(|t| t.elapsed() >= grace)).map(|(s, _)| *s).last()
+            sealed.iter().take_while(|(_, s)| s.in_catalog_since.is_some_and(|t| t.elapsed() >= grace)).map(|(s, _)| *s).last()
         };
         let Some(upto) = upto else { return Ok(()) };
         let conn = self.writer.lock().map_err(|_| anyhow!("writer lock poisoned"))?;
@@ -771,14 +721,13 @@ impl Node {
         }
         let mut sealed = self.sealed.lock().map_err(|_| anyhow!("sealed lock poisoned"))?;
         let keep = sealed.split_off(&(upto + 1));
-        let freed: u64 = sealed.values().map(|(b, _)| *b).sum();
+        let freed: u64 = sealed.values().map(|s| s.bytes).sum();
         *sealed = keep;
         self.hot_bytes.fetch_sub(freed.min(self.hot_bytes.load(Ordering::Relaxed)), Ordering::Relaxed);
         Ok(())
     }
 
-    /// Registered data files of a table: (url, key, hour, is_l0).
-    fn lake_files(conn: &Connection, store: &Store, t: Table) -> Result<Vec<(String, i64, bool)>> {
+    fn lake_files(conn: &Connection, store: &Store, t: Table) -> Result<Vec<LakeFile>> {
         let mut stmt = conn.prepare(&format!("SELECT data_file FROM ducklake_list_files('lake', {})", sql_str(t.name())))?;
         let urls: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         Ok(urls
@@ -787,7 +736,7 @@ impl Node {
                 let key = store.key_of(&u)?;
                 let hour = store::hour_of_key(&key)?;
                 let l0 = key.rsplit('/').next().is_some_and(|f| f.starts_with("l0-"));
-                Some((u, hour, l0))
+                Some(LakeFile { url: u, hour, l0 })
             })
             .collect())
     }
@@ -804,10 +753,10 @@ impl Node {
             for t in Table::ALL {
                 let files = Self::lake_files(&conn, &store, t)?;
                 let mut by_hour: BTreeMap<i64, (Vec<String>, bool)> = BTreeMap::new();
-                for (u, h, l0) in files {
-                    let e = by_hour.entry(h).or_default();
-                    e.0.push(u);
-                    e.1 |= l0;
+                for f in files {
+                    let e = by_hour.entry(f.hour).or_default();
+                    e.0.push(f.url);
+                    e.1 |= f.l0;
                 }
                 for (h, (urls, has_l0)) in by_hour {
                     if !has_l0 || (h + 1) * 3_600_000 + delay > now {
@@ -860,8 +809,7 @@ impl Node {
         Ok(n)
     }
 
-    /// Drop files older than `retention`, expire old snapshots and let DuckLake delete the
-    /// objects nothing references any more (SPEC §6.4).
+    /// Drop files older than `retention`, expire old snapshots, delete unused objects (SPEC §6.4).
     pub async fn retain(&self, now: i64) -> Result<usize> {
         let dropped = self.retain_lake(now).await?;
         // Derived data: a failure here never holds back retention of the lake.
@@ -883,8 +831,7 @@ impl Node {
                 // Series rows are partitioned by day (hour 00): keep them a day longer than points,
                 // or the last points of a day would lose their labels before they expire.
                 let cutoff = if t == Table::MetricsSeries { cutoff_hour - 24 } else { cutoff_hour };
-                let old: Vec<String> =
-                    Self::lake_files(&conn, &store, t)?.into_iter().filter(|(_, h, _)| *h < cutoff).map(|(u, _, _)| u).collect();
+                let old: Vec<String> = Self::lake_files(&conn, &store, t)?.into_iter().filter(|f| f.hour < cutoff).map(|f| f.url).collect();
                 if !old.is_empty() {
                     let list = old.iter().map(|u| sql_str(u)).collect::<Vec<_>>().join(", ");
                     conn.execute_batch(&format!("DELETE FROM lake.{} WHERE filename IN ({list})", t.name()))?;
@@ -896,10 +843,8 @@ impl Node {
                 "DELETE FROM lake.applied_envelopes WHERE envelope_id < {}",
                 sql_str(&ulid::Ulid::from_parts((now - 86_400_000).max(0) as u64, 0).to_string())
             ))?;
-            // A snapshot is expired once a newer one has existed for `snapshot_grace`, not once it is
-            // that old: a long-lived snapshot was current until just now, and a query here or a
-            // catalog copy on another node (at most publish + refresh + query timeout old) may
-            // still read it. Files that only expired snapshots name are then deleted.
+            // Expire a snapshot once a newer one is `snapshot_grace` old: until then a query or
+            // another node's catalog copy may still read it.
             let expire: Vec<i64> = conn
                 .prepare(
                     "SELECT snapshot_id FROM (SELECT snapshot_id, lead(snapshot_time) OVER (ORDER BY snapshot_id) AS next
@@ -917,7 +862,6 @@ impl Node {
         .await?
     }
 
-    /// Background loops: flusher + coordinator. Returns when `stop` fires.
     pub async fn run_background(self: Arc<Self>, mut stop: tokio::sync::watch::Receiver<bool>) {
         let c = &self.cfg.coordinator;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -949,7 +893,6 @@ impl Node {
             // After the checkpoint, so the copy holds what was just applied.
             if !f.publish_interval.is_off() && last_publish.elapsed() >= f.publish_interval.0 {
                 last_publish = Instant::now();
-                // Counted in fleet_errors by `publish`.
                 if let Err(e) = self.publish().await {
                     tracing::error!(error = %format!("{e:#}"), "publishing the catalog copy failed; will retry");
                 }
@@ -962,7 +905,6 @@ impl Node {
                 last_refresh = Instant::now();
                 let node = self.clone();
                 refresh_task = Some(tokio::spawn(async move {
-                    // Counted in fleet_errors by `refresh_fleet`.
                     if let Err(e) = node.refresh_fleet(now_ms()).await {
                         tracing::error!(error = %format!("{e:#}"), "refreshing the fleet failed; will retry");
                     }
@@ -1002,8 +944,6 @@ impl Node {
         Ok(())
     }
 
-    // ------------------------------------------------------------------ query
-
     /// Run `f` on a pooled query connection on a blocking thread, within the query timeout.
     pub async fn with_conn<T: Send + 'static>(&self, f: impl FnOnce(&Connection) -> Result<T> + Send + 'static) -> Result<T> {
         let timeout = self.cfg.query.timeout.0;
@@ -1014,13 +954,10 @@ impl Node {
             .map_err(|_| anyhow!("no query connection free within the {} ms timeout", timeout.as_millis()))??;
         let conn = self.pool.lock().map_err(|_| anyhow!("pool lock poisoned"))?.pop().context("query pool empty")?;
         let interrupt: InterruptSlot = Arc::new(Mutex::new(Some(conn.interrupt_handle())));
-        // Interrupts the query when this future ends before the job: past the deadline, or
-        // dropped because the HTTP client went away. The blocking job itself cannot be
-        // cancelled, so without this an abandoned query would run unbounded on its connection.
+        // A blocking job cannot be cancelled: interrupt its query if this future ends first.
         let _guard = InterruptOnDrop(interrupt.clone());
         let pool = self.pool.clone();
-        // The blocking job owns the connection and the permit and gives both back when it ends,
-        // however it ends: finished, interrupted, or panicked.
+        // The job owns connection and permit, so both come back even if it panics.
         let job = tokio::task::spawn_blocking(move || {
             let lease = Lease { conn: Some(conn), pool, interrupt, _permit: permit };
             f(lease.conn.as_ref().expect("leased connection"))

@@ -1,6 +1,5 @@
-//! OTLP over gRPC, through a real tonic client: metrics, traces and logs sent over gRPC (gzip
-//! included) are stored and answered like OTLP/HTTP; skipped points come back in
-//! `partial_success`; tokens map to gRPC statuses.
+//! OTLP over gRPC through a real tonic client: stored and answered like OTLP/HTTP, with tokens
+//! mapped to gRPC statuses.
 
 #![allow(clippy::unwrap_used)]
 
@@ -25,12 +24,11 @@ use tonic::codec::CompressionEncoding;
 
 const TRACE_ID: [u8; 16] = [0x5b, 0x8e, 0xff, 0xf7, 0x98, 0x03, 0x81, 0x03, 0xd2, 0x69, 0xb6, 0x33, 0x81, 0x3f, 0xc6, 0x0c];
 
-/// A node with an OTLP/gRPC listener on a free port; returns the node and the gRPC URL.
 async fn start(dir: &std::path::Path, tokens: &[(&str, Scope)]) -> (Arc<Node>, String) {
     start_with(dir, tokens, "").await
 }
 
-/// [`start`] with extra `ingest` keys (YAML flow mapping entries).
+/// `extra` holds more `ingest` keys, as YAML flow mapping entries.
 async fn start_with(dir: &std::path::Path, tokens: &[(&str, Scope)], extra: &str) -> (Arc<Node>, String) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let d = dir.display();
@@ -63,7 +61,7 @@ fn point(ns: u64, v: f64) -> NumberDataPoint {
     NumberDataPoint { time_unix_nano: ns, value: Some(number_data_point::Value::AsDouble(v)), ..Default::default() }
 }
 
-/// One gauge (stored) and one delta sum (skipped: tiny-eye stores cumulative temporality only).
+/// The delta sum is skipped: tiny-eye stores cumulative temporality only.
 fn metrics(ns: u64) -> ExportMetricsServiceRequest {
     let gauge = Metric {
         name: "grpc_gauge".into(),

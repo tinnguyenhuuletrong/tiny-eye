@@ -1,5 +1,5 @@
-//! The built-in login: named accounts with Argon2id password hashes (PHC strings, salted), for
-//! a single user or a small team, configured without an external identity provider.
+//! The built-in login: named accounts with salted Argon2id password hashes, for one person or a
+//! small team, with no outside identity provider.
 
 use crate::{Begin, Field, IdentityProvider, Principal, Refused};
 use argon2::Argon2;
@@ -8,11 +8,9 @@ use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// The default [`Lockout`]: 5 failures in a row lock an account name for 15 minutes.
 const MAX_FAILURES: u32 = 5;
 const LOCK_S: u64 = 900;
 
-/// Failed sign-ins in a row that lock an account name, and for how long.
 #[derive(Debug, Clone, Copy)]
 pub struct Lockout {
     pub failures: u32,
@@ -24,32 +22,26 @@ impl Default for Lockout {
         Lockout { failures: MAX_FAILURES, duration: std::time::Duration::from_secs(LOCK_S) }
     }
 }
-/// Password checks running at once. Each Argon2 check takes ~19 MiB and a core for ~50 ms; a
-/// flood beyond this is told to retry instead of exhausting the node.
+/// Each Argon2 check takes ~19 MiB and a core for ~50 ms; a flood beyond this must not
+/// exhaust the node.
 const CHECKS_AT_ONCE: usize = 4;
-/// Most names whose attempts are remembered. Every name is treated alike (a real and a made-up
-/// name must not be told apart), and the password-check rate bounds how many can be recent.
-const MAX_TRACKED: usize = 100_000;
-/// How long a sign-in waits for a password-check slot before it is told the server is busy.
+/// Names are chosen by the attacker. The password-check rate bounds how many can be recent.
+const MAX_TRACKED_NAMES: usize = 100_000;
 const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// One person who may sign in.
 #[derive(Debug, Clone)]
 pub struct Account {
     pub name: String,
-    /// `$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>`, from [`hash_password`].
     pub password_hash: String,
     pub scopes: Vec<String>,
 }
 
-/// A PHC string for `password`: Argon2id with the default (OWASP) parameters and a random salt.
+/// Argon2id with the default (OWASP) parameters and a random salt.
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
     Ok(Argon2::default().hash_password(password.as_bytes()).map_err(|e| anyhow::anyhow!("hashing: {e}"))?.to_string())
 }
 
-/// Changes with the account's password hash: a sign-in made with an old password ends at its
-/// next refresh. (A hash of the hash: the store never holds anything a password can be checked
-/// against.)
+/// A hash of the hash: the store never holds anything a password can be checked against.
 fn stamp(a: &Account) -> String {
     crate::sha256(&a.password_hash)[..16].to_string()
 }
@@ -58,19 +50,17 @@ fn verify(password: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
 }
 
-/// Accounts from configuration. A wrong name costs the same time as a wrong password (a dummy
-/// hash is checked), and an account name is locked after repeated failures.
+/// A wrong name costs the same time as a wrong password: a dummy hash is checked.
 #[derive(Clone)]
 pub struct Accounts {
     accounts: Arc<Vec<Account>>,
-    dummy: Arc<String>,
+    dummy_hash: Arc<String>,
     failures: Arc<Mutex<HashMap<String, Tries>>>,
     checks: Arc<tokio::sync::Semaphore>,
     lockout: Lockout,
 }
 
 impl Accounts {
-    /// Checks every hash is an Argon2 PHC string and names are unique.
     pub fn new(accounts: Vec<Account>) -> anyhow::Result<Accounts> {
         let mut seen = std::collections::HashSet::new();
         for a in &accounts {
@@ -88,32 +78,29 @@ impl Accounts {
         }
         Ok(Accounts {
             accounts: Arc::new(accounts),
-            dummy: Arc::new(hash_password("not a password of anyone")?),
+            dummy_hash: Arc::new(hash_password("not a password of anyone")?),
             failures: Default::default(),
             checks: Arc::new(tokio::sync::Semaphore::new(CHECKS_AT_ONCE)),
             lockout: Lockout::default(),
         })
     }
 
-    /// The same accounts with another lockout policy (at least one failure).
     pub fn with_lockout(mut self, lockout: Lockout) -> Accounts {
         self.lockout = Lockout { failures: lockout.failures.max(1), ..lockout };
         self
     }
 
     /// Counts an attempt *before* the password is checked, so parallel guesses cannot all pass
-    /// the lock. A success clears the count ([`Self::succeeded`]).
+    /// the lock.
     fn attempt(&self, name: &str, now: u64) -> Attempt {
         let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        // Bound the table: names are attacker-chosen. Only entries that no longer matter go: not
-        // locked and not tried within the lock duration. The old bound dropped every unlocked
-        // entry, so locked made-up names reset a real account's count on each attempt (#72).
-        // Real and made-up names are treated alike, so the answers cannot tell them apart.
+        // Only entries that no longer matter go. Real and made-up names are treated alike, so the
+        // answers cannot tell them apart.
         let window = self.lockout.duration.as_secs();
-        if f.len() >= MAX_TRACKED {
+        if f.len() >= MAX_TRACKED_NAMES {
             f.retain(|_, (_, until, last)| *until > now || *last + window > now);
         }
-        if f.len() >= MAX_TRACKED && !f.contains_key(name) {
+        if f.len() >= MAX_TRACKED_NAMES && !f.contains_key(name) {
             return Attempt::Full;
         }
         let e = f.entry(name.to_string()).or_insert((0, 0, now));
@@ -122,7 +109,7 @@ impl Accounts {
             if e.1 > now {
                 return Attempt::Locked;
             }
-            *e = (0, 0, now); // the lock ran out: count again
+            *e = (0, 0, now);
         }
         e.0 += 1;
         if e.0 >= self.lockout.failures {
@@ -139,13 +126,11 @@ impl Accounts {
 /// Per name: (attempts not yet succeeded, locked until, last attempt), unix s.
 type Tries = (u32, u64, u64);
 
-/// What [`Accounts::attempt`] allows.
 #[derive(Debug, PartialEq)]
 enum Attempt {
     Allowed,
-    /// Too many failures in a row for this name.
     Locked,
-    /// Too many names were tried recently to remember one more: the same answer as busy.
+    /// Too many names tried recently to remember one more.
     Full,
 }
 
@@ -160,8 +145,7 @@ impl IdentityProvider for Accounts {
     async fn finish(&self, input: &HashMap<String, String>) -> Result<Principal, Refused> {
         let name = input.get("username").map(|s| s.trim().to_string()).unwrap_or_default();
         let password = input.get("password").cloned().unwrap_or_default();
-        // Waiters are served in arrival order, so a flood of sign-ins delays a real one instead
-        // of always taking the slots before it (security #72).
+        // Waiters are served in arrival order, so a flood delays a real sign-in but cannot starve it.
         let Ok(Ok(_permit)) = tokio::time::timeout(CHECK_WAIT, self.checks.clone().acquire_owned()).await else {
             return Err(Refused::Busy("The server is busy. Try again in a moment.".into()));
         };
@@ -177,8 +161,8 @@ impl IdentityProvider for Accounts {
             )));
         }
         let account = self.accounts.iter().find(|a| a.name == name).cloned();
-        let hash = account.as_ref().map_or_else(|| self.dummy.as_ref().clone(), |a| a.password_hash.clone());
-        // Argon2 is deliberately slow: off the async workers.
+        let hash = account.as_ref().map_or_else(|| self.dummy_hash.as_ref().clone(), |a| a.password_hash.clone());
+        // Argon2 is slow on purpose: keep it off the async workers.
         let ok = tokio::task::spawn_blocking(move || verify(&password, &hash)).await.unwrap_or(false) && account.is_some();
         if ok {
             self.succeeded(&name);
@@ -232,8 +216,6 @@ mod tests {
         );
     }
 
-    /// Security #72: once the table held more than 10,000 names, every attempt dropped the
-    /// half-way count of a real account, so a full table of locked fillers turned the lock off.
     #[test]
     fn a_full_table_never_forgets_a_real_account() {
         let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
@@ -249,13 +231,11 @@ mod tests {
         assert_eq!(acc.attempt("me", now), Attempt::Locked, "the real account is locked after {MAX_FAILURES} failures");
     }
 
-    /// A table full of recent names answers the same for a real and a made-up name (no way to
-    /// tell them apart), and makes room once those names are no longer recent.
     #[test]
     fn a_full_table_treats_every_name_alike() {
         let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
         let now = 1_000_000;
-        for i in 0..MAX_TRACKED {
+        for i in 0..MAX_TRACKED_NAMES {
             acc.attempt(&format!("filler{i}"), now);
         }
         assert_eq!(acc.attempt("me", now), Attempt::Full);
@@ -326,8 +306,6 @@ mod concurrency {
         assert!(busy <= 40, "busy only after waiting {CHECK_WAIT:?} for a slot");
     }
 
-    /// Security #72: with every slot taken, a sign-in waits its turn instead of being refused at
-    /// once, so four flooding requests cannot keep everyone else out.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sign_ins_wait_for_a_free_check() {
         let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();

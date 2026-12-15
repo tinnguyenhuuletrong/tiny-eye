@@ -1,7 +1,5 @@
-//! Dashboards round-trip through the API with the YAML file as the source of truth:
-//! load at start → GET → the UI edits (layout, order) → PUT the new state → the file changes →
-//! GET serves it, and the save is a git commit. Invalid states are refused with problem codes and
-//! JSON paths, and nothing is written or committed.
+//! Dashboards round-trip through the API with the YAML file as the source of truth. A save is
+//! a git commit; an invalid state writes and commits nothing.
 
 #![allow(clippy::unwrap_used)]
 
@@ -59,13 +57,12 @@ async fn ui_state_round_trips_through_the_yaml_file() {
     tokio::spawn(async move { axum::serve(listener, server::app(state)).await.unwrap() });
 
     tokio::task::spawn_blocking(move || {
-        // GET: the file as written, ui included, no dashboard vars merged into queries.
         let (s, mut dash) = req("GET", &base, None);
         assert_eq!(s, 200);
         assert_eq!(dash["panels"][0]["ui"], json!({"display": "stat", "unit": "req/s", "w": 3, "h": 2}));
-        assert!(dash["panels"][0]["query"].get("vars").is_none());
+        assert!(dash["panels"][0]["query"].get("vars").is_none(), "dashboard vars are not merged into queries");
 
-        // The UI's new state: first panel wider and taller, last panel moved to the top.
+        // As the UI edits: the first panel grows, the last one moves to the top.
         dash["panels"][0]["ui"]["w"] = json!(6);
         dash["panels"][0]["ui"]["h"] = json!(3);
         let panels = dash["panels"].as_array_mut().unwrap();
@@ -82,7 +79,6 @@ async fn ui_state_round_trips_through_the_yaml_file() {
         assert_eq!(engine::dashboards::load(dash_dir.to_str().unwrap()).unwrap().len(), 1, "a restart loads the same file");
         assert_eq!(git_log(), ["dashboard shop saved", "first start of tiny-eye"], "the save is a commit");
 
-        // Invalid states: every problem with its path, nothing written.
         let before = std::fs::read_to_string(dash_dir.join("shop.yaml")).unwrap();
         let mut bad = again.clone();
         bad["panels"][1]["ui"]["w"] = json!(13);
@@ -104,8 +100,7 @@ async fn ui_state_round_trips_through_the_yaml_file() {
     .unwrap();
 }
 
-/// A node serving `dash_dir` on a free port, with `tokens` (empty = auth off). Returns the
-/// dashboards API base URL.
+/// No `tokens` means auth is off. Returns the dashboards API base URL.
 async fn start(dir: &std::path::Path, dash_dir: &std::path::Path, tokens: &[(&str, server::api::Scope)]) -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let d = dir.display();
@@ -134,7 +129,6 @@ fn shop_dir() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, dash_dir)
 }
 
-/// Review finding: an unknown token is 401, a known token without the scope is 403.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unknown_tokens_are_401_and_missing_scopes_403() {
     use server::api::Scope;
@@ -154,8 +148,6 @@ async fn unknown_tokens_are_401_and_missing_scopes_403() {
     .unwrap();
 }
 
-/// Review findings: concurrent saves are serialised (file and memory agree, no shared temp
-/// file), and a write failure is a 500, not a 400.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_saves_agree_and_io_failures_are_500() {
     let (dir, dash_dir) = shop_dir();

@@ -1,18 +1,16 @@
-//! The web UI, compiled into the binary from `ui/dist` (see build.rs). Hashed assets are cached
-//! for a year; a missing asset is a 404; every other path gets `index.html`, so client-side
-//! routes survive a reload.
+//! The web UI, compiled into the binary from `ui/dist`. Every path that is not an asset gets
+//! `index.html`, so client-side routes survive a reload.
 
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 
 include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
-/// Paths the UI owns: everything outside the API and the ingest endpoints.
 pub fn is_ui_path(path: &str) -> bool {
     !["/api/", "/v1/", "/loki/", "/.well-known/", "/oauth/"].iter().any(|p| path.starts_with(p))
 }
 
-/// The UI is never shown inside another site's frame (clickjacking, security #69).
+/// The UI is never shown inside another site's frame (clickjacking).
 pub async fn serve(uri: Uri) -> Response {
     let mut r = asset(uri.path());
     let h = r.headers_mut();
@@ -29,7 +27,7 @@ fn asset(path: &str) -> Response {
         let cache = if path.starts_with("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
         return ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, cache)], *body).into_response();
     }
-    // A missing hashed asset (stale tab after an upgrade) must fail as itself, not load HTML.
+    // A stale tab after an upgrade asks for old assets: fail as a 404, not as HTML.
     if path.starts_with("/assets/") {
         return (StatusCode::NOT_FOUND, "no such asset\n").into_response();
     }

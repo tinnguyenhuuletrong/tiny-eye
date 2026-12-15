@@ -1,24 +1,8 @@
 //! `tiny-eye-fleet`: proof of concept for share-nothing nodes and a read-only viewer.
-//!
-//!   tiny-eye-fleet [--regions 3] [--series 500] [--hours 6] [--traces 6000] [--growth 240]
-//!                  [--rtt 0,50,150] [--s3 http://127.0.0.1:19000] [--out report.md]
-//!
-//! The design under test: every node is today's single node with its own DuckLake catalog file
-//! and its own object prefix; it publishes a copy of its catalog to object storage. A viewer
-//! (the laptop) attaches every published catalog read-only and queries them as one through
-//! UNION ALL views. No coordinator, no shared catalog, no lease.
-//!
-//! Phases:
-//!   1. N region nodes and one baseline node (every region's data in one catalog) get the same
-//!      remote-write samples and OTLP traces; all flush, checkpoint and compact.
-//!   2. Each region publishes its catalog: COPY FROM DATABASE into a DuckDB file, PUT.
-//!   3. The viewer attaches the N snapshots, (a) straight from object storage and (b) downloaded
-//!      to local disk first, with object storage `--rtt` ms away (a delaying TCP proxy).
-//!   4. Dashboard panels and trace lookups on the viewer against the baseline: equal results,
-//!      first-query and warm latency, GET requests with caches off.
-//!   5. Freshness: one new sample through flush, checkpoint, publish, viewer refresh.
-//!   6. Catalog growth: many small flushes on one node, snapshot size and publish time, then
-//!      compaction and snapshot expiry.
+//! Each node keeps its own DuckLake catalog and object prefix and publishes a copy of the catalog.
+//! The viewer attaches every copy read-only and queries them as one through UNION ALL views:
+//! no coordinator, no shared catalog, no lease. Results are compared with a baseline node that
+//! holds every region's data in one catalog.
 
 #![allow(clippy::unwrap_used)]
 
@@ -69,7 +53,6 @@ fn ms_since(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
-/// One node in process behind its HTTP API.
 struct Running {
     name: String,
     node: Arc<Node>,
@@ -102,8 +85,8 @@ struct Published {
     gz_bytes: usize,
 }
 
-/// Copy the node's DuckLake metadata into a fresh DuckDB file and PUT it next to the data, as is
-/// (for attaching over HTTP) and gzipped (for downloading: the file is mostly empty blocks).
+/// PUT both as is, for attaching over HTTP, and gzipped for downloading: the file is mostly empty
+/// blocks.
 async fn publish(r: &Running, scratch: &Path) -> Result<Published> {
     let path = scratch.join(format!("{}-{}.ducklake", r.name, ulid::Ulid::generate()));
     let p = path.display().to_string();
@@ -130,8 +113,7 @@ async fn publish(r: &Running, scratch: &Path) -> Result<Published> {
     Ok(Published { copy_ms, gzip_ms, put_ms, bytes: n, gz_bytes })
 }
 
-/// A TCP proxy that holds every chunk for `one_way` in each direction, chunks still pipelined:
-/// object storage as seen from a laptop one round trip (2 × `one_way`) away.
+/// Object storage as seen from a laptop one round trip (2 × `one_way`) away. Chunks stay pipelined.
 async fn delay_proxy(upstream: String, one_way: std::time::Duration) -> Result<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     async fn pipe(mut r: tokio::net::tcp::OwnedReadHalf, mut w: tokio::net::tcp::OwnedWriteHalf, delay: std::time::Duration) {
@@ -171,9 +153,7 @@ async fn delay_proxy(upstream: String, one_way: std::time::Duration) -> Result<S
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    /// `ATTACH 'ducklake:s3://…/snapshot-latest.ducklake' (READ_ONLY)`: DuckDB reads the catalog over HTTP.
     Remote,
-    /// GET the snapshot to local disk, then attach the local file.
     Download,
 }
 
@@ -186,9 +166,7 @@ impl Mode {
     }
 }
 
-/// The laptop: one DuckDB with every region's snapshot attached and UNION ALL views over them,
-/// named like the node's views so the TQS compiler runs unchanged. It reaches object storage
-/// through its own endpoint (the delay proxy when a round trip is simulated).
+/// The views are named like the node's, so the TQS compiler runs unchanged.
 struct Viewer {
     conn: Connection,
     store: engine::store::Store,
@@ -209,8 +187,7 @@ impl Viewer {
         Ok(Viewer { conn, store, mode, dir, generation: 0, attached: vec![] })
     }
 
-    /// Attach the latest snapshot of every region under new aliases, swap the views to them,
-    /// then detach the previous generation. Returns ms spent downloading and attaching.
+    /// Attaches under new aliases before detaching the old ones. Returns (download ms, attach ms).
     async fn refresh(&mut self, regions: &[Running]) -> Result<(f64, f64)> {
         self.generation += 1;
         let mut aliases = vec![];
@@ -219,7 +196,6 @@ impl Viewer {
         for r in regions {
             let alias = format!("{}_g{}", r.name.replace('-', "_"), self.generation);
             let loc = match self.mode {
-                // Each node's storage.url is `<root>/<name>`; its objects are under `<region>/<id>/` there.
                 Mode::Remote => self.store.url(&format!("{}/{}/{SNAPSHOT_KEY}", r.name, r.node.cfg.node.prefix())),
                 Mode::Download => {
                     let t = Instant::now();
@@ -262,14 +238,13 @@ impl Viewer {
     }
 }
 
-/// Sorted result rows of a TQS document on a connection with the node's view names.
 fn run_doc(c: &Connection, json: &str) -> Result<Vec<(String, String, i64, f64)>> {
     let (doc, r) = Node::parse_and_validate(json, now_ms()).map_err(|p| anyhow!("{p:?}"))?;
     let mut out: Vec<(String, String, i64, f64)> = match doc.kind {
         tqs::Kind::Timeseries | tqs::Kind::Table => {
             tqs::compile::run(c, &doc, &r)?.into_iter().map(|o| (o.output, o.key, o.t, o.value)).collect()
         }
-        // `region` differs by design: the baseline node stamps its own ("all"), the viewer shows the source region.
+        // The baseline stamps its own region ("all"), the viewer shows the source region.
         _ => tqs::compile::run_list(c, &doc, &r)?
             .into_iter()
             .map(|cells| {
@@ -296,7 +271,6 @@ struct Measure {
     gets: i64,
 }
 
-/// First run (cold for this connection), then the p50 of 10 warm runs, then GETs with caches off.
 fn measure(c: &Connection, json: &str, count_gets: bool) -> Result<Measure> {
     let t = Instant::now();
     let rows = run_doc(c, json)?;
@@ -325,14 +299,22 @@ async fn measure_node(r: &Running, json: String, count_gets: bool) -> Result<Mea
     r.node.with_conn(move |c| measure(c, &json, count_gets)).await
 }
 
-/// Each region's series carry `cluster=<region>`, like Prometheus external labels, so the same
-/// label set never comes from two regions.
+/// Like Prometheus external labels: the same label set never comes from two regions.
 fn region_series(n: usize, region: &str) -> Vec<Vec<server::receivers::Label>> {
     let mut sets = series_set(n);
     for s in &mut sets {
         s.push(label("cluster", region));
     }
     sets
+}
+
+/// Download and attach times are (download ms, attach ms).
+struct ViewerRun {
+    rtt: u64,
+    mode: Mode,
+    first: (f64, f64),
+    refresh: (f64, f64),
+    results: Vec<Measure>,
 }
 
 fn main() -> Result<()> {
@@ -374,7 +356,6 @@ async fn run(a: Args) -> Result<()> {
         if s3 { "MinIO on the same host (S3 API, ~1 ms per request)" } else { "local disk" },
     )?;
 
-    // ------------------------------------------------------------------ 1. ingest
     let steps = a.hours * 3_600_000 / SCRAPE;
     let now = now_ms() / 60_000 * 60_000;
     let t0 = now - a.hours * 3_600_000;
@@ -423,7 +404,6 @@ async fn run(a: Args) -> Result<()> {
         trace_ids.len() * 6
     )?;
 
-    // ------------------------------------------------------------------ 2. publish
     println!("2. publish snapshots");
     writeln!(
         md,
@@ -441,7 +421,6 @@ async fn run(a: Args) -> Result<()> {
         writeln!(md, "| {} | {:.0} | {:.0} | {:.0} | {} | {} |", r.name, p.copy_ms, p.gzip_ms, p.put_ms, p.bytes, p.gz_bytes)?;
     }
 
-    // ------------------------------------------------------------------ 3 + 4. viewer
     let (from, to) = (t0 + 600_000, now);
     let mut docs: Vec<(&str, String)> = panels(from, to, "60s").into_iter().map(|(n, d)| (n, d.to_string())).collect();
     let present = hex(&trace_ids[trace_ids.len() / 2]);
@@ -457,9 +436,7 @@ async fn run(a: Args) -> Result<()> {
         base_m.push(measure_node(&baseline, j.clone(), s3).await?);
     }
 
-    // (round trip ms, mode, first download, first attach, refresh download, refresh attach, per-query results)
-    type Run = (u64, Mode, f64, f64, f64, f64, Vec<Measure>);
-    let mut runs: Vec<Run> = vec![];
+    let mut runs: Vec<ViewerRun> = vec![];
     let mut fresh_viewer = None;
     let rtts: Vec<u64> = if s3 { a.rtt.clone() } else { vec![0] };
     for &rtt in &rtts {
@@ -487,7 +464,7 @@ async fn run(a: Args) -> Result<()> {
             println!("4. viewer, {}, round trip {rtt} ms", mode.label());
             let mut v = Viewer::open(&ext, &viewer_storage, secret.as_ref(), mode, dir.join(format!("viewer-{rtt}-{}", mode as u8)))?;
             let (dl, att) = v.refresh(&regions).await?;
-            let (dl2, att2) = v.refresh(&regions).await?; // what the viewer does every refresh interval
+            let (dl2, att2) = v.refresh(&regions).await?;
             println!("   first: download {dl:.0} + attach {att:.0} ms; refresh: {dl2:.0} + {att2:.0} ms");
             let mut ms = vec![];
             for (i, (name, json)) in docs.iter().enumerate() {
@@ -505,7 +482,7 @@ async fn run(a: Args) -> Result<()> {
                 );
                 ms.push(m);
             }
-            runs.push((rtt, mode, dl, att, dl2, att2, ms));
+            runs.push(ViewerRun { rtt, mode, first: (dl, att), refresh: (dl2, att2), results: ms });
             if rtt == 0 && mode == Mode::Download {
                 fresh_viewer = Some(v);
             }
@@ -521,12 +498,12 @@ async fn run(a: Args) -> Result<()> {
          | ---: | :--- | ---: | ---: | ---: | ---: |",
         a.regions
     )?;
-    for (rtt, mode, dl, att, dl2, att2, _) in &runs {
+    for ViewerRun { rtt, mode, first: (dl, att), refresh: (dl2, att2), .. } in &runs {
         let d = |x: f64| if *mode == Mode::Download { format!("{x:.0}") } else { "—".into() };
         writeln!(md, "| {rtt} ms | {} | {} | {att:.0} | {} | {att2:.0} |", mode.label(), d(*dl), d(*dl2))?;
     }
 
-    let all_equal = runs.iter().all(|r| r.6.iter().zip(&base_m).all(|(m, b)| equal(&m.rows, &b.rows)));
+    let all_equal = runs.iter().all(|r| r.results.iter().zip(&base_m).all(|(m, b)| equal(&m.rows, &b.rows)));
     write!(
         md,
         "\n## Queries: viewer against the baseline node\n\n\
@@ -538,7 +515,7 @@ async fn run(a: Args) -> Result<()> {
         a.regions,
         if shared::check(all_equal) { "yes" } else { "NO" }
     )?;
-    for (rtt, mode, ..) in &runs {
+    for ViewerRun { rtt, mode, .. } in &runs {
         write!(md, " {rtt} ms, {}: first / p50 |", if *mode == Mode::Remote { "remote" } else { "downloaded" })?;
     }
     writeln!(md, "\n| :--- | ---: | ---: | ---: |{}", " ---: |".repeat(runs.len()))?;
@@ -548,17 +525,16 @@ async fn run(a: Args) -> Result<()> {
             md,
             "| `{name}` | {} | {} | {:.1} |",
             b.rows.len(),
-            if s3 { format!("{} / {}", b.gets, runs[0].6[i].gets) } else { "—".into() },
+            if s3 { format!("{} / {}", b.gets, runs[0].results[i].gets) } else { "—".into() },
             b.p50
         )?;
         for r in &runs {
-            let m = &r.6[i];
+            let m = &r.results[i];
             write!(md, " {:.0} / {:.0}{} |", m.first_ms, m.p50, if equal(&m.rows, &b.rows) { "" } else { " **≠**" })?;
         }
         writeln!(md)?;
     }
 
-    // ------------------------------------------------------------------ 5. freshness
     println!("5. freshness");
     let mut v = fresh_viewer.context("no local viewer")?;
     let r0 = &regions[0];
@@ -605,7 +581,6 @@ async fn run(a: Args) -> Result<()> {
         n = regions.len()
     )?;
 
-    // ------------------------------------------------------------------ 6. catalog growth
     println!("6. catalog growth: {} small flushes on region-0", a.growth);
     writeln!(
         md,
@@ -647,7 +622,7 @@ async fn run(a: Args) -> Result<()> {
             growth_row(format!("{k} flushes"), p, f, s, d + at)?;
         }
         if k < a.growth {
-            // One scrape of every series (a repeat of a backfilled step: compaction deduplicates it).
+            // Repeats a backfilled step; compaction deduplicates it.
             backfill(&r0.base, &sets, t0, k as i64..k as i64 + 1, 1, 1);
             r0.node.flush_and_checkpoint().await?;
         }

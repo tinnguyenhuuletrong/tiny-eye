@@ -12,7 +12,6 @@ use parquet::file::metadata::KeyValue;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use parquet::schema::types::ColumnPath;
 
-/// Sort a batch by the table's sort columns (stable, nulls first).
 pub fn sort(table: Table, batch: &RecordBatch) -> Result<RecordBatch> {
     if batch.num_rows() < 2 {
         return Ok(batch.clone());
@@ -48,9 +47,8 @@ pub fn writer_properties(table: Table, row_group_rows: usize) -> Result<WriterPr
     Ok(p.build())
 }
 
-/// Sorted batches → one Parquet file in memory. The Arrow schema is taken from the batches
-/// (the generated builders, or DuckDB's export of the hot table — same columns, same names);
-/// encodings and bloom filters come from tables.yaml by column name.
+/// The Arrow schema comes from the batches (generated builders or DuckDB's export, same column
+/// names), so encodings and bloom filters from tables.yaml match by column name.
 pub fn write(table: Table, batches: &[RecordBatch], row_group_rows: usize) -> Result<Bytes> {
     let schema = batches.first().map(|b| b.schema()).unwrap_or_else(|| table.schema());
     let mut buf = Vec::new();

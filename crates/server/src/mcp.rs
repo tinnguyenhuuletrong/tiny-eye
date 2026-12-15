@@ -1,27 +1,18 @@
-//! MCP server (SPEC §10) over two transports, one dispatcher:
-//! - stdio: `tiny-eye mcp --url http://host:7070 [--token-env VAR]`, forwarding each call to the
-//!   node's HTTP API ([`Remote`]);
-//! - streamable HTTP: `POST /mcp` on the node itself ([`crate::handlers::mcp_http`]), running each
-//!   call in-process through the same router with the caller's token.
-//!
-//! The tools are generated from api/openapi.yaml (`x-mcp-tool` / `x-mcp-tools`): each call is an
-//! HTTP operation, so an agent gets exactly the API's validation (every problem code with its JSON
-//! path) and its token's scopes. Shortcut tools fill a TQS template with their arguments.
-//! Telemetry text is returned inside a delimited data block, never as tool prose (limits prompt
-//! injection).
+//! MCP server (SPEC §10): stdio forwards to a node ([`Remote`]); `POST /mcp` runs in-process.
+//! Every tool call is an HTTP operation, so an agent gets exactly the API's validation and its
+//! token's scopes. Telemetry text goes back inside a delimited data block, never as tool prose,
+//! to limit prompt injection.
 
 use crate::api::{MCP_TOOLS, McpTool, Scope};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-/// The newest protocol version this server speaks; an older one a client asks for is accepted.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// The primer sent with `initialize` (api/mcp-instructions.md).
 pub const INSTRUCTIONS: &str = include_str!("../../../api/mcp-instructions.md");
 
-/// Static resources: (uri, name, description, markdown).
+/// (uri, name, description, markdown)
 const DOCS: &[(&str, &str, &str, &str)] = &[
     (
         "tiny-eye://docs/query-cookbook",
@@ -38,19 +29,15 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
 ];
 const DASHBOARD_URI: &str = "tiny-eye://dashboards/";
 
-/// The MCP App view (MCP Apps, `io.modelcontextprotocol/ui`): one self-contained HTML page built
-/// from `ui/mcp-app.html`, which hosts such as Claude and ChatGPT show in a sandboxed frame with
-/// the result of every tool marked `app: true` in openapi.yaml.
+/// Hosts show this page in a sandboxed frame with the result of every `app: true` tool.
 pub const APP_URI: &str = "ui://tiny-eye/view.html";
 pub const APP_MIME: &str = "text/html;profile=mcp-app";
 
-/// The view's HTML, when the web UI was built into this binary (`make ui`); without it the tools
-/// do not point at a view.
+/// `None` when the binary was built without the web UI (`make ui`).
 pub fn app_html() -> Option<&'static str> {
     crate::web::UI_ASSETS.iter().find(|a| a.0 == "/mcp-app.html").and_then(|a| std::str::from_utf8(a.2).ok())
 }
 
-/// One HTTP operation to run for a tool call or a resource read.
 #[derive(Debug, PartialEq)]
 pub struct Call {
     pub method: &'static str,
@@ -58,13 +45,11 @@ pub struct Call {
     pub body: Option<String>,
 }
 
-/// Where calls run: a remote node over HTTP (stdio bridge) or this node's router (`/mcp`).
 pub trait Backend: Sync {
-    /// The response status and body; an error is a call that did not reach the node.
+    /// An error is a call that did not reach the node.
     fn send(&self, call: Call) -> impl Future<Output = Result<(u16, String)>> + Send;
 }
 
-/// The stdio bridge's backend: the node's HTTP API with the bridge's token.
 pub struct Remote {
     agent: ureq::Agent,
     base: String,
@@ -103,8 +88,7 @@ impl Backend for Remote {
                     r.header("Content-Type", "application/json").send(body)
                 }
             };
-            // Statuses come back as responses (http_status_as_error is off): an error here is the
-            // connection itself, most often a node that is not running.
+            // http_status_as_error is off, so an error here is the connection itself.
             let mut resp = resp.map_err(|e| anyhow::anyhow!("cannot reach tiny-eye at {base}: is it running (make run)? ({e})"))?;
             let status = resp.status().as_u16();
             Ok((status, resp.body_mut().read_to_string()?))
@@ -113,7 +97,6 @@ impl Backend for Remote {
     }
 }
 
-/// Runs the stdio bridge until stdin closes: one JSON-RPC message per line.
 pub async fn serve_stdio(base_url: &str, token: Option<String>) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let backend = Remote::new(base_url, token);
@@ -139,7 +122,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-/// A tool the caller may use: `None` scopes = unknown (stdio, or auth off), so every tool.
+/// `None` scopes are unknown (stdio, or auth off), so every tool is usable.
 fn usable(tool: &McpTool, scopes: Option<&[Scope]>) -> bool {
     scopes.is_none_or(|s| tool.scope == Scope::Public || s.contains(&tool.scope) || s.contains(&Scope::Admin))
 }
@@ -148,7 +131,6 @@ pub fn tools_list(scopes: Option<&[Scope]>) -> Value {
     tools_for(scopes, app_html().is_some())
 }
 
-/// The tools a caller with these scopes sees; `view`: point the app tools at the MCP App view.
 pub fn tools_for(scopes: Option<&[Scope]>, view: bool) -> Value {
     json!({"tools": MCP_TOOLS.iter().filter(|t| usable(t, scopes)).map(|t| {
         let mut tool = json!({
@@ -157,22 +139,21 @@ pub fn tools_for(scopes: Option<&[Scope]>, view: bool) -> Value {
             "inputSchema": serde_json::from_str::<Value>(t.input_schema).unwrap_or(json!({"type": "object"})),
         });
         if t.app && view {
-            // The standard key and its older flat spelling. Not ChatGPT's `openai/outputTemplate`:
-            // that names a `text/html+skybridge` page for its own runtime; ChatGPT reads this key.
+            // Not ChatGPT's `openai/outputTemplate`: that names a page for its own runtime, and
+            // ChatGPT reads these keys too.
             tool["_meta"] = json!({"ui": {"resourceUri": APP_URI}, "ui/resourceUri": APP_URI});
         }
         tool
     }).collect::<Vec<_>>()})
 }
 
-/// The argument name of a placeholder string `"{arg}"`.
+/// `"{arg}"` gives `arg`.
 fn placeholder(v: &Value) -> Option<&str> {
     v.as_str().and_then(|s| s.strip_prefix('{')).and_then(|s| s.strip_suffix('}')).filter(|k| !k.is_empty())
 }
 
-/// Fills a body template: a string `"{arg}"` becomes that argument (or its default), any JSON
-/// type. A placeholder without a value drops its key, and an array item holding one directly is
-/// dropped as a whole (a filter nobody asked for). `None` only for an absent root placeholder.
+/// A placeholder without a value drops its key. An array item holding one is dropped whole: it
+/// is a filter nobody asked for.
 fn fill(t: &Value, args: &Map<String, Value>, defaults: &Map<String, Value>) -> Option<Value> {
     let value = |k: &str| args.get(k).filter(|v| !v.is_null()).or_else(|| defaults.get(k)).cloned();
     match t {
@@ -188,7 +169,7 @@ fn fill(t: &Value, args: &Map<String, Value>, defaults: &Map<String, Value>) -> 
     }
 }
 
-/// The HTTP call for a tool and its arguments, or a message for the agent.
+/// The error is a message for the agent.
 pub fn call_for(tool: &McpTool, args: &Value) -> std::result::Result<Call, String> {
     let empty = Map::new();
     let args = match args {
@@ -196,8 +177,6 @@ pub fn call_for(tool: &McpTool, args: &Value) -> std::result::Result<Call, Strin
         Value::Null => &empty,
         _ => return Err("arguments must be a JSON object".into()),
     };
-    // Path parameters: `{name}` segments, filled from the arguments (generated schemas require
-    // them and restrict them to [A-Za-z0-9._-]; checked again here, since stdio has no validator).
     let mut path = String::new();
     let mut params = vec![];
     for seg in tool.path.split('/').skip(1) {
@@ -205,12 +184,7 @@ pub fn call_for(tool: &McpTool, args: &Value) -> std::result::Result<Call, Strin
         match seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
             Some(name) => {
                 let v = args.get(name).and_then(Value::as_str).ok_or_else(|| format!("argument {name:?} (a string) is required"))?;
-                if v.is_empty()
-                    || v.len() > 128
-                    || !v.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-                    || v == "."
-                    || v == ".."
-                {
+                if !is_safe_path_value(v) {
                     return Err(format!("argument {name:?} must be 1 to 128 of A-Z a-z 0-9 . _ -"));
                 }
                 path.push_str(v);
@@ -234,19 +208,23 @@ pub fn call_for(tool: &McpTool, args: &Value) -> std::result::Result<Call, Strin
     Ok(Call { method: tool.method, path, body: body.map(|b| b.to_string()) })
 }
 
-/// Wraps a response body as tool content: telemetry stays inside a delimited data block, and the
-/// block cannot be closed early by the body.
-fn data_block(status: u16, body: &str) -> Value {
-    json!({
-        "content": [{"type": "text", "text": format!("<data status=\"{status}\">\n{}\n</data>", body.replace("</data", "<\\/data"))}],
-        "isError": status >= 400,
-    })
+/// The generated schemas check this too, but stdio has no validator.
+fn is_safe_path_value(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 128 && v.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && v != "." && v != ".."
 }
 
-/// Hands an app tool's answer to the view, in `_meta`: hosts pass it to the view, not to the
-/// model, which reads the answer only inside the `<data>` block (`structuredContent` would reach
-/// some models as plain JSON, telemetry text included). With it goes the query that produced it,
-/// so a shortcut tool's result is drawn the way its TQS document says.
+/// The body cannot close the block early.
+fn fenced(status: u16, body: &str) -> String {
+    format!("<data status=\"{status}\">\n{}\n</data>", body.replace("</data", "<\\/data"))
+}
+
+fn data_block(status: u16, body: &str) -> Value {
+    json!({"content": [{"type": "text", "text": fenced(status, body)}], "isError": status >= 400})
+}
+
+/// Hosts pass `_meta` to the view, not to the model. `structuredContent` would reach some models
+/// as plain JSON, telemetry text included. The query goes along so the view draws the result the
+/// way its TQS document says.
 fn for_view(result: &mut Value, body: &str, query: Option<&str>) {
     let Ok(v) = serde_json::from_str::<Value>(body) else { return };
     result["_meta"] = json!({"tiny-eye/data": v});
@@ -255,7 +233,7 @@ fn for_view(result: &mut Value, body: &str, query: Option<&str>) {
     }
 }
 
-/// Answers one JSON-RPC message; `None` for a notification (nothing to send back).
+/// `None` for a notification: nothing to send back.
 pub async fn handle(b: &impl Backend, msg: &Value, scopes: Option<&[Scope]>) -> Option<Value> {
     let id = msg.get("id").cloned()?;
     let result = match dispatch(b, msg, scopes).await {
@@ -326,7 +304,7 @@ async fn dispatch(b: &impl Backend, msg: &Value, scopes: Option<&[Scope]>) -> st
             }
             if uri == APP_URI {
                 let html = app_html().ok_or((-32002, format!("resource not found: {uri} (this binary was built without the web UI)")))?;
-                // No `csp` domains: the view loads nothing; it asks the host to call tools instead.
+                // No `csp` domains: the view loads nothing and asks the host to call tools instead.
                 return Ok(
                     json!({"contents": [{"uri": uri, "mimeType": APP_MIME, "text": html, "_meta": {"ui": {"prefersBorder": true}}}]}),
                 );
@@ -340,9 +318,7 @@ async fn dispatch(b: &impl Backend, msg: &Value, scopes: Option<&[Scope]>) -> st
             if status != 200 {
                 return Err((-32002, format!("resource not found: {uri}")));
             }
-            Ok(
-                json!({"contents": [{"uri": uri, "mimeType": "application/json", "text": format!("<data status=\"200\">\n{}\n</data>", body.replace("</data", "<\\/data"))}]}),
-            )
+            Ok(json!({"contents": [{"uri": uri, "mimeType": "application/json", "text": fenced(200, &body)}]}))
         }
         m => Err((-32601, format!("method {m:?} not supported"))),
     }
@@ -364,7 +340,7 @@ mod tests {
     async fn a_node_that_is_down_is_named_with_what_to_do() {
         let call =
             json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "discover_telemetry_catalog", "arguments": {}}});
-        // Port 1 on loopback: nothing listens, the connection is refused at once.
+        // Nothing listens on port 1, so the connection is refused at once.
         let r = handle(&Remote::new("http://127.0.0.1:1", None), &call, None).await.expect("a response");
         let m = r["error"]["message"].as_str().expect("an error");
         assert!(m.starts_with("cannot reach tiny-eye at http://127.0.0.1:1: is it running (make run)?"), "{m}");

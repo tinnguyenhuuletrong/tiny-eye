@@ -1,10 +1,6 @@
-//! Dashboards are YAML files in git (Q12): the files are the source of truth. They are loaded at
-//! start exactly as written; the UI displays them, edits them, and sends the whole new state back
-//! (`PUT /api/v1/dashboards/{id}`), which is validated like a file and written to `<id>.yaml`.
-//!
-//! A panel is data plus presentation: `query` (a TQS document) and `ui` (how and where it is
-//! drawn). Dashboard `vars` are defaults for every panel's query; they are applied when a panel
-//! is validated or run, never written into the stored queries.
+//! Dashboards are YAML files in git (Q12), the source of truth; the UI saves the whole state.
+//! A panel is `query` (a TQS document) plus `ui` (how it is drawn). Dashboard `vars` are defaults
+//! for every panel's query, applied when a panel is validated or run, never stored in queries.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -20,10 +16,10 @@ pub struct PanelUi {
     pub display: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-    /// Columns of the 12-column grid.
+    /// Width in columns of a 12-column grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub w: Option<u8>,
-    /// Rows.
+    /// Height in rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h: Option<u8>,
 }
@@ -36,8 +32,7 @@ pub struct Panel {
     pub ui: Option<PanelUi>,
     /// A TQS 3 document, kept as JSON so the API returns exactly what the file says.
     pub query: serde_json::Value,
-    /// Keep this panel's computed points and extend them as data arrives, so a dashboard read
-    /// only computes what is not stored (see `materialize.rs`). A data property, not presentation.
+    /// Keep computed points, so a read only computes what is not stored (`materialize.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub materialize: bool,
 }
@@ -89,7 +84,6 @@ pub fn materialized(dashboards: &[Dashboard]) -> Vec<(String, serde_json::Value)
 }
 
 impl Dashboard {
-    /// Every problem in the dashboard, with JSON paths (`panels[2].query.time.step`, …).
     pub fn validate(&self, now_ms: i64) -> Vec<Problem> {
         let mut out = vec![];
         let mut push = |code: &'static str, path: String, message: String| out.push(Problem { code, path, message });
@@ -138,7 +132,6 @@ fn yaml_files(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// The file in `dir` holding dashboard `id`: its path, text and dashboard.
 fn on_disk(dir: &Path, id: &str) -> Option<(PathBuf, String, Dashboard)> {
     yaml_files(dir).into_iter().find_map(|p| {
         let text = std::fs::read_to_string(&p).ok()?;
@@ -147,19 +140,15 @@ fn on_disk(dir: &Path, id: &str) -> Option<(PathBuf, String, Dashboard)> {
     })
 }
 
-/// Dashboard `id` as its file in `dir` has it now (a file may have been added or edited since
-/// the start, e.g. by `git pull`).
+/// Read from disk each time: a file may have changed since the start, e.g. by `git pull`.
 pub fn read(dir: &str, id: &str) -> Option<Dashboard> {
     on_disk(Path::new(dir), id).map(|(_, _, d)| d)
 }
 
-/// Problems that depend on when a document is checked: a range that was fine when saved can
-/// grow past the point limit later. Saved dashboards only warn on these.
+/// A range that was fine when saved can later grow past the point limit.
 const TIME_PROBLEMS: &[&str] = &["time", "time_order", "too_many_points"];
 
-/// Load every dashboard in `dir` (missing dir = none). A dashboard that does not validate stops
-/// the load with its file and problems, except for a time problem: that is logged and the
-/// dashboard loads, so a dashboard that aged cannot stop the node (security #78).
+/// Stops on any problem except a time problem: that is only logged, so an aged dashboard loads.
 pub fn load(dir: &str) -> Result<Vec<Dashboard>> {
     let mut out: Vec<Dashboard> = vec![];
     for p in yaml_files(Path::new(dir)) {
@@ -181,19 +170,13 @@ pub fn load(dir: &str) -> Result<Vec<Dashboard>> {
     Ok(out)
 }
 
-/// Why a save was refused.
 #[derive(Debug)]
 pub enum SaveError {
-    /// The state does not validate, or its file name is taken by another file: every problem.
     Invalid(Vec<Problem>),
-    /// Writing the file failed.
     Io(anyhow::Error),
 }
 
-/// Validate and write `d` to `dir`: into the file that already holds this id, or `<id>.yaml`
-/// (refused if that name holds another dashboard or does not parse). The write is atomic and
-/// durable: a uniquely named temp file, fsync, rename, fsync of the directory. Callers that save
-/// concurrently must serialise (the server holds its dashboards write lock). Returns the path.
+/// Atomic and durable, but concurrent callers must serialise (the server holds a write lock).
 pub fn save(dir: &str, d: &Dashboard) -> Result<PathBuf, SaveError> {
     let problems = d.validate(crate::node::now_ms());
     if !problems.is_empty() {
@@ -202,8 +185,7 @@ pub fn save(dir: &str, d: &Dashboard) -> Result<PathBuf, SaveError> {
     let dir = Path::new(dir);
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display())).map_err(SaveError::Io)?;
     let existing = on_disk(dir, &d.id).map(|(p, text, _)| (p, text));
-    // Keep the file's own leading comment block (its `$schema` line, notes for readers); a new
-    // file gets a short header.
+    // Keep the file's leading comment block (its `$schema` line, notes for readers).
     let (path, header) = match existing {
         Some((p, text)) => {
             let h: String = text.lines().take_while(|l| l.starts_with('#')).map(|l| format!("{l}\n")).collect();
@@ -231,8 +213,8 @@ pub fn save(dir: &str, d: &Dashboard) -> Result<PathBuf, SaveError> {
     Ok(path)
 }
 
-/// The comment header of a new file. The title is the only user text in it: every control and
-/// line-separator character becomes a space, so it cannot end the comment line.
+/// The title is the only user text: control and line-separator characters become spaces, so it
+/// cannot end the comment line.
 fn new_header(title: &str) -> String {
     let title: String = title.chars().map(|c| if c.is_control() || c == '\u{2028}' || c == '\u{2029}' { ' ' } else { c }).collect();
     format!(
@@ -266,8 +248,6 @@ fn write_atomic(dir: &Path, path: &Path, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Security #78: a fixed start with a fixed step saves fine, then (once the range has
-    /// grown past 11,000 steps) failed validation at the next start and stopped the node.
     #[test]
     fn a_dashboard_that_aged_still_loads() {
         let dir = tempfile::tempdir().expect("dir");
@@ -298,7 +278,6 @@ mod tests {
         let m = materialized(std::slice::from_ref(&d));
         assert_eq!(m[0].0, "shop/requests");
         assert_eq!(m[0].1["vars"]["service"], "shop-api", "dashboard vars are part of the registered query");
-        // Round trip: the flag is written only when set.
         let y = serde_norway::to_string(&d).expect("yaml");
         assert!(y.contains("materialize: true"));
         d.panels[0].materialize = false;
@@ -334,7 +313,6 @@ panels:
         let back = load(d).expect("load");
         assert_eq!(back, vec![dash()], "the file holds exactly the state that was saved");
         assert!(back[0].panels[0].query.get("vars").is_none(), "dashboard vars stay out of stored queries");
-        // A second save with a new layout replaces the same file.
         let mut d2 = dash();
         d2.panels[0].ui.as_mut().expect("ui").w = Some(6);
         save(d, &d2).expect("valid");

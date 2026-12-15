@@ -1,9 +1,6 @@
-//! TQS 3 → DuckDB SQL. Strings from the query are always bound (`$n`); only numbers the
-//! validator produced (epoch ms, durations) and validated identifiers are formatted in.
-//!
-//! Metric functions reproduce Prometheus 3 semantics so dashboards show the same numbers:
-//! left-open windows `(t - w, t]`, 5 m lookback for `last`, the extrapolation rules of
-//! `extrapolatedRate`, and `BucketQuantile` interpolation for `histogram_quantile`.
+//! TQS 3 → DuckDB SQL. Strings are always bound; only validated numbers and identifiers are
+//! formatted in. Metric functions follow Prometheus 3: left-open windows `(t - w, t]`, 5 m
+//! lookback for `last`, `extrapolatedRate`, and `BucketQuantile` for `histogram_quantile`.
 
 use super::formula::{self, Expr};
 use super::*;
@@ -25,7 +22,7 @@ impl Sql {
     }
 }
 
-/// Validated label name → SQL string literal (the validator restricts it to [A-Za-z0-9_]).
+/// Only for label names the validator restricted to `[A-Za-z0-9_]`.
 fn lit(label: &str) -> String {
     format!("'{}'", label.replace('\'', "''"))
 }
@@ -38,7 +35,6 @@ pub struct OutRow {
     pub value: f64,
 }
 
-/// Grouping signature: formulas may only combine vectors grouped the same way.
 #[derive(Debug, Clone, PartialEq)]
 enum Shape {
     Scalar,
@@ -47,7 +43,6 @@ enum Shape {
 
 fn query_shape(q: &NamedQuery) -> Shape {
     if q.metric.is_none() {
-        // Spans/logs: one series unless grouped.
         return match q.agg.as_ref().and_then(|a| a.by.clone()) {
             Some(mut b) if !b.is_empty() => {
                 b.sort();
@@ -77,18 +72,16 @@ fn query_shape(q: &NamedQuery) -> Shape {
             w.sort();
             Shape::Vector(format!("without:{}", w.join(",")))
         }
-        // agg with neither by nor without collapses everything into one series.
         _ if q.agg.is_some() => Shape::Scalar,
         _ => Shape::Vector(format!("series:{}", q.name)),
     }
 }
 
-/// One shape walk: each formula's shape is worked out once (parsing included) and reused, so a
-/// document whose formulas all use the earlier ones costs linear work, not cubic (security #70).
+/// Each formula's shape is worked out once, so formulas that use all earlier ones cost linear work.
 #[derive(Default)]
 struct Walk {
-    /// Formulas being worked out: a reference back to one is a cycle (no shape).
-    open: Vec<String>,
+    /// A reference back to one of these is a cycle.
+    in_progress: Vec<String>,
     done: std::collections::HashMap<String, Option<Shape>>,
 }
 
@@ -100,12 +93,12 @@ fn shape_of(tqs: &Tqs, name: &str, walk: &mut Walk) -> Option<Shape> {
         return s.clone();
     }
     let f = tqs.formulas.iter().find(|f| f.name == name)?;
-    if walk.open.contains(&f.name) {
+    if walk.in_progress.contains(&f.name) {
         return None;
     }
-    walk.open.push(f.name.clone());
+    walk.in_progress.push(f.name.clone());
     let shape = formula::parse(&f.expr).ok().and_then(|ast| combined_shape(tqs, &ast, walk).ok());
-    walk.open.pop();
+    walk.in_progress.pop();
     walk.done.insert(f.name.clone(), shape.clone());
     shape
 }
@@ -186,11 +179,8 @@ fn matcher_sql(sql: &mut Sql, m: &Matcher, vars: &Vars, r: &Resolved) -> String 
     }
 }
 
-/// CTE body producing `(t, key, value)` for a metrics query.
 type Vars = std::collections::BTreeMap<String, String>;
 
-/// PromQL `label_replace` on the labels map: when `regex` fully matches `from`, set
-/// `label` to the expanded replacement; otherwise leave the map unchanged.
 fn derive_sql(sql: &mut Sql, labels: String, d: &Derive) -> String {
     let src = format!("coalesce(map_extract_value({labels}, {}), '')", lit(&d.from));
     let re = sql.text(&d.regex);
@@ -228,14 +218,9 @@ fn agg_fn(op: Option<AggOp>) -> &'static str {
     }
 }
 
-/// Per (step, series) window statistics: n, t1/v1 (first sample), t2/v2/st2 (last), corr
-/// (reset correction), nresets, nchanges, pv_last/pt_last (sample before the last), and for the
-/// `*_over_time` aggregates a/mn/mx/s. A window is `(t - o - w, t - o]`.
-///
-/// Fast path (everything except avg/min/max/sum_over_time): running sums per series, then the
-/// first and last sample of each window by two ASOF joins — O(series × steps) instead of the
-/// join path's O(series × steps × samples per window). The join path stays for the aggregates
-/// whose value would otherwise come from a difference of large running sums.
+/// Per (step, series) statistics of the window `(t - o - w, t - o]`. Fast path: running sums
+/// and two ASOF joins, O(series × steps). The `*_over_time` aggregates take the slower join path,
+/// as a difference of large running sums would lose precision.
 fn per_cte(op: FnOp, o: i64, w: i64) -> String {
     let gt = if mutant("closed_window") { ">=" } else { ">" };
     let fast = !matches!(op, FnOp::AvgOverTime | FnOp::MinOverTime | FnOp::MaxOverTime | FnOp::SumOverTime);
@@ -259,7 +244,6 @@ fn per_cte(op: FnOp, o: i64, w: i64) -> String {
                      FROM lastp l JOIN firstp f USING (t, series_id) WHERE l.i >= f.i)"
         );
     }
-    // The previous sample is inside the window (strict, as in the research compiler).
     let in_win = format!("pt > t - {o} - {w}");
     let corr = if mutant("no_reset_correction") {
         "0".to_string()
@@ -321,7 +305,7 @@ fn metrics_cte(sql: &mut Sql, q: &NamedQuery, r: &Resolved, kind: Kind, vars: &V
         FnOp::Irate => "CASE WHEN n < 2 OR t2 = pt_last THEN NULL ELSE (CASE WHEN v2 < pv_last THEN v2 ELSE v2 - pv_last END) / ((t2 - pt_last) / 1000.0) END".into(),
         FnOp::Resets => "nresets::DOUBLE".into(),
         FnOp::Changes => "nchanges::DOUBLE".into(),
-        // A staleness marker as the latest sample ends the series (Prometheus lookback rule).
+        // Prometheus: a staleness marker as the latest sample ends the series.
         FnOp::Last => "CASE WHEN st2 THEN NULL ELSE v2 END".into(),
         FnOp::LastOverTime => "v2".into(),
         FnOp::AvgOverTime => "a".into(),
@@ -426,14 +410,13 @@ fn cond_sql_vars(sql: &mut Sql, c: &Cond, signal: &str, vars: &Vars, r: Option<&
     let resolved;
     let c = match r {
         Some(r) => {
-            resolved = resolve_cond(c, vars, r).unwrap_or_else(|| c.clone()); // validated: defined
+            resolved = resolve_cond(c, vars, r).unwrap_or_else(|| c.clone());
             &resolved
         }
         None => c,
     };
     let attrs = if signal == "spans" { "span_attrs" } else { "log_attrs" };
-    // `exists` binds the key itself; compute (and bind) the column only for the other operators,
-    // or the statement ends up with an unused parameter.
+    // Bind the column only for the other operators, or the statement has an unused parameter.
     if c.op == "exists" {
         let k = sql.text(c.field.split_once('.').map(|x| x.1).unwrap_or_default());
         let src = if c.field.starts_with("attr.") { attrs } else { "resource_attrs" };
@@ -475,7 +458,6 @@ fn events_cte(sql: &mut Sql, q: &NamedQuery, r: &Resolved, kind: Kind, vars: &Va
         _ => unreachable!("validated"),
     };
     let mut wh: Vec<String> = conds.iter().map(|c| cond_sql_vars(sql, c, signal, vars, Some(r))).collect();
-    // Table: one bucket covering (from, to]. Timeseries: the point at t covers (t - step, t].
     let (start, end, step, width) =
         if kind == Kind::Table { (r.to_ms, r.to_ms, 1, r.to_ms - r.from_ms) } else { (r.from_ms, r.to_ms, r.step_ms, r.step_ms) };
     let gt = if mutant("bucket_closed_left") { ">=" } else { ">" };
@@ -484,7 +466,6 @@ fn events_cte(sql: &mut Sql, q: &NamedQuery, r: &Resolved, kind: Kind, vars: &Va
     let key_parts: Vec<String> = by
         .iter()
         .map(|f| {
-            // Attribute keys are bound; plain fields are validated column names (SPAN/LOG_GROUP_FIELDS).
             let v = if let Some(k) = f.strip_prefix("attr.") {
                 format!("map_extract_value({}, {})", if signal == "spans" { "span_attrs" } else { "log_attrs" }, sql.text(k))
             } else if let Some(k) = f.strip_prefix("resource.") {
@@ -569,7 +550,6 @@ pub fn run(conn: &Connection, tqs: &Tqs, r: &Resolved) -> Result<Vec<OutRow>> {
     Ok(rows)
 }
 
-/// The SQL text and bound parameters `run` executes (also used for EXPLAIN / profiling).
 pub fn timeseries_sql(tqs: &Tqs, r: &Resolved) -> Result<(String, Vec<Value>)> {
     if !matches!(tqs.kind, Kind::Timeseries | Kind::Table) {
         bail!("run() handles timeseries/table; use run_list for {:?}", tqs.kind);
@@ -591,8 +571,8 @@ pub fn timeseries_sql(tqs: &Tqs, r: &Resolved) -> Result<(String, Vec<Value>)> {
         shapes.insert(q.name.clone(), query_shape(q));
         if q.fill == Fill::Zero && !mutant("fill_ignored") {
             let (start, end, step) = if tqs.kind == Kind::Table { (r.to_ms, r.to_ms, 1) } else { (r.from_ms, r.to_ms, r.step_ms) };
-            // A scalar has exactly one key, so it is zero-filled even when nothing matched
-            // (PromQL `x or vector(0)`); a vector can only fill the keys it has seen.
+            // A vector can only fill keys it has seen; a scalar has one key, so PromQL
+            // `x or vector(0)` works even when nothing matched.
             let keys = if query_shape(q) == Shape::Scalar {
                 "SELECT '' AS key".to_string()
             } else {
@@ -617,7 +597,6 @@ pub fn timeseries_sql(tqs: &Tqs, r: &Resolved) -> Result<(String, Vec<Value>)> {
         let shape_of_ref = |n: &str| shapes.get(n).cloned().unwrap_or(Shape::Scalar);
         let outer = f.join.as_deref() == Some("outer") && !mutant("outer_as_inner");
         let fill_of = |n: &str| outer || tqs.query(n).is_some_and(|q| q.fill == Fill::Zero) && !mutant("fill_ignored");
-        // A zero-filled query joins through its filled CTE so its empty steps exist.
         let src = |n: &str| {
             if tqs.query(n).is_some_and(|q| q.fill == Fill::Zero) && !mutant("fill_ignored") { format!("f_{n}") } else { format!("q_{n}") }
         };
@@ -637,8 +616,7 @@ pub fn timeseries_sql(tqs: &Tqs, r: &Resolved) -> Result<(String, Vec<Value>)> {
             let keys: Vec<String> = filled.iter().map(|n| format!("SELECT t, key FROM {}", src(n))).collect();
             from.push_str(&format!("({}) base", keys.join(" UNION ")));
         } else if scalar_union {
-            // Outer join of scalars: every step any operand has, keyed like the first operand
-            // present (`coalesce(errors, total * 0)` keeps the steps where only `total` exists).
+            // `coalesce(errors, total * 0)` keeps the steps where only `total` exists.
             let steps: Vec<String> = scalars.iter().enumerate().map(|(i, n)| format!("SELECT t, key, {i} AS o FROM {}", src(n))).collect();
             from.push_str(&format!("(SELECT t, arg_min(key, o) AS key FROM ({}) GROUP BY t) base", steps.join(" UNION ALL ")));
         } else if let Some(first) = scalars.first() {
@@ -672,15 +650,14 @@ pub fn timeseries_sql(tqs: &Tqs, r: &Resolved) -> Result<(String, Vec<Value>)> {
     Ok((text, sql.params))
 }
 
-/// List-shaped results (trace search, waterfall, log search, patterns): rows of named text cells.
 pub fn run_list(conn: &Connection, tqs: &Tqs, r: &Resolved) -> Result<Vec<Vec<(String, String)>>> {
     let mut sql = Sql::default();
     let limit = tqs.limit.unwrap_or(100);
     let s = tqs.search.clone().unwrap_or_default();
     let text = match tqs.kind {
         Kind::Trace => {
-            // `trace_id = unhex(..)` (not `lower(hex(trace_id)) = ..`) so DuckDB can prune files by
-            // min/max and row groups by the bloom filter (E4). An optional time range bounds it further.
+            // `trace_id = unhex(..)`, not `lower(hex(trace_id)) = ..`, so DuckDB can prune files by
+            // min/max and row groups by the bloom filter (E4).
             let id = sql.text(tqs.trace_id.as_deref().unwrap_or_default());
             let range = if tqs.time.is_some() {
                 format!(" AND {ts} > {} AND {ts} <= {}", r.from_ms, r.to_ms, ts = ms_of("start_time_ns"))

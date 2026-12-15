@@ -1,6 +1,5 @@
-//! A fleet in process: nodes with their own node.id, region and catalog file share one storage
-//! directory, publish catalog copies and query each other's data (see `fleet.rs`). Local disk,
-//! no services.
+//! A fleet in one process: nodes with their own id, region and catalog share one storage
+//! directory and query each other's data. Local disk, no services.
 
 #![allow(clippy::unwrap_used)]
 
@@ -11,7 +10,6 @@ use engine::{Config, Node, Rows};
 use std::path::Path;
 use std::sync::Arc;
 
-/// A node `id` in `region` whose objects go to `<shared>/objects` and local files to `own`.
 fn config(shared: &Path, own: &Path, id: &str, region: &str, env: &[(&str, &str)]) -> Config {
     let ext = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tools/duckdb_ext");
     let yaml = format!(
@@ -30,9 +28,8 @@ async fn open(shared: &Path, root: &Path, id: &str, region: &str, env: &[(&str, 
     Node::open(config(shared, &root.join(id), id, region, env)).await.unwrap()
 }
 
-/// The sender's samples as `node` receives them: series ids use the receiving node's region.
-/// A counter rising 10 per 15 s scrape, a gauge, and one span per scrape, per job, labelled
-/// `cluster=<cluster>` like Prometheus external labels.
+/// Series ids use the receiving node's region. Per job: a counter rising 10 per 15 s, a gauge and
+/// one span per sample, labelled `cluster` like Prometheus external labels.
 fn data(node: &Node, cluster: &str, jobs: usize, n: i64, end: i64) -> Rows {
     let (tenant, region) = (&node.cfg.node.tenant, &node.cfg.node.region);
     let mut rows = Rows::default();
@@ -158,6 +155,11 @@ fn files_under(dir: &Path, prefix: &str) -> usize {
     n
 }
 
+/// Grace - 2 × the 30 s refresh interval - the 10 s query timeout of these tests.
+fn stale_after(n: &Node) -> i64 {
+    n.cfg.coordinator.snapshot_grace.ms() - 2 * 30_000 - 10_000
+}
+
 fn errors(n: &Node) -> u64 {
     n.metrics.fleet_errors.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -206,8 +208,7 @@ impl Copy {
         std::fs::write(self.objects.join(fleet::manifest_key(&self.id)), serde_json::to_vec(&m).unwrap()).unwrap();
     }
 
-    /// The copy changed by `edit` (on the copy attached as DuckLake `x`, or as the plain metadata
-    /// database `r` when `raw`), published under snapshot id `snapshot`.
+    /// `edit` sees the copy as DuckLake `x`, or as the plain metadata database `r` when `raw`.
     fn publish(&self, snapshot: i64, raw: bool, edit: &dyn Fn(&duckdb::Connection)) {
         let settings = engine::duck::DuckSettings {
             extension_dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tools/duckdb_ext").into(),
@@ -231,7 +232,6 @@ impl Copy {
         self.publish_bytes(snapshot, &gzip(&std::fs::read(&file).unwrap()));
     }
 
-    /// The untouched copy under snapshot id `snapshot`.
     fn restore(&self, snapshot: i64) {
         self.publish_bytes(snapshot, &self.original);
     }
@@ -243,9 +243,8 @@ fn gzip(b: &[u8]) -> Vec<u8> {
     gz.finish().unwrap()
 }
 
-/// `b` refuses the copy published last: counted once, logged and counted once per snapshot (not
-/// downloaded again), nothing of it reaches a query (`own`: what `b` reads alone), and its file is
-/// gone. `r`: the test root.
+/// `b` refuses the copy published last: counted once per snapshot, nothing of it reaches a query
+/// (`own`: what `b` reads alone), and its file is deleted.
 async fn refused(b: &Arc<Node>, own: (i64, i64), r: &Path, what: &str) {
     let before = errors(b);
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 0, "{what}: refused");
@@ -256,7 +255,6 @@ async fn refused(b: &Arc<Node>, own: (i64, i64), r: &Path, what: &str) {
     assert_eq!(files_under(&r.join("node-b/fleet/node-b"), "fleet_"), 0, "{what}: detached and deleted");
 }
 
-/// A data file of `node` (under `<objects>/<region>/<node>/metrics_points`).
 fn a_data_file(objects: &Path, region: &str, node: &str) -> std::path::PathBuf {
     let mut stack = vec![objects.join(region).join(node).join("metrics_points")];
     while let Some(d) = stack.pop() {
@@ -297,13 +295,11 @@ async fn fleet_answers_like_one_node_that_received_everything() {
     assert_all_equal(&run_all(&b, end).await, &want, "node B over A + B vs one node");
     assert_all_equal(&run_all(&a, end).await, &want, "node A over A + B vs one node");
 
-    // freshness_s: the age of the oldest other-node copy; self-metrics say the same.
     let o = b.query(&docs(end)[0]).await.unwrap();
     assert!(o.freshness_s > 0.0 && o.freshness_s < 60.0, "freshness {}", o.freshness_s);
     let m = b.metrics.render(0);
     assert!(m.contains("tiny_eye_fleet_nodes 1\n") && m.contains("tiny_eye_fleet_oldest_copy_age_seconds "), "{m}");
 
-    // Object layout: each node under <region>/<id>/, manifests at the shared root.
     let objects = shared.join("objects");
     let mut top: Vec<String> = std::fs::read_dir(&objects).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     top.sort();
@@ -323,8 +319,7 @@ async fn fleet_answers_like_one_node_that_received_everything() {
     assert!(files_under(&r.join("base-shared/objects/all/base"), "l0-") > 0);
 }
 
-/// Security #76: anyone who can write to shared storage could make a node download, keep and
-/// query an unbounded number of copies. `fleet.max_nodes` caps them; the ones attached stay.
+/// Anyone who can write to shared storage could make a node attach copies without end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_number_of_other_nodes_is_capped() {
     let root = tempfile::tempdir().unwrap();
@@ -369,7 +364,6 @@ async fn other_nodes_rows_show_after_publish_and_refresh_own_rows_at_once() {
     assert_eq!(count("eu").await, 1, "after B's refresh");
     assert_eq!(count("us").await, 1);
 
-    // A replaced copy stays attached until no query that started before the swap can run.
     let copies = || files_under(&r.join("node-b/fleet/node-b"), "fleet_");
     assert_eq!(copies(), 2, "A's first (empty) copy is kept for query.timeout after the swap");
     a.ingest(data(&a, "eu", 2, 5, end)).await.unwrap();
@@ -421,7 +415,7 @@ async fn retention_on_one_node_keeps_copies_readable_within_the_grace() {
     let b = open(&shared, r, "node-b", "us", &[]).await;
     let grace = a.cfg.coordinator.snapshot_grace.ms();
     let end = end_ms();
-    // Two flushes: two L0 files per table and hour on A, which compaction replaces.
+    // Two flushes: two L0 files per table and hour, which compaction replaces.
     a.ingest(data(&a, "eu", 2, 20, end - 20 * 15_000)).await.unwrap();
     a.flush_and_checkpoint().await.unwrap();
     a.ingest(data(&a, "eu", 2, 20, end)).await.unwrap();
@@ -437,8 +431,7 @@ async fn retention_on_one_node_keeps_copies_readable_within_the_grace() {
     let l0 = files_under(&a_points, "l0-");
     assert!(l0 >= 2);
 
-    // A compacts: B's copy still names the L0 files. A snapshot that was current until the
-    // compaction is kept for the grace after it, however old it is.
+    // B's copy still names the L0 files that A's compaction replaces.
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let compacted_at = now_ms();
     assert!(a.compact(end + 2 * 3_600_000).await.unwrap() > 0);
@@ -448,23 +441,19 @@ async fn retention_on_one_node_keeps_copies_readable_within_the_grace() {
     assert_eq!(files_under(&a_points, "l0-"), l0, "within the grace the files B's copy names are kept");
     assert_all_equal(&run_all(&b, end).await, &fleet, "B over its old copy of A, after A's compaction and retention");
 
-    // Past the grace they go, and B skips A's manifest, which is now older than the grace.
     let later = compacted_end + grace + 1000;
     a.retain(later).await.unwrap();
     assert_eq!(files_under(&a_points, "l0-"), 0, "past the grace the replaced files are deleted");
     assert_all_equal(&run_all(&a, end).await, &a_alone, "A itself after compaction and retention");
     assert_eq!(b.refresh_fleet(later).await.unwrap(), 0, "a stale manifest is skipped");
     assert_all_equal(&run_all(&b, end).await, &b_alone, "B without A");
-    // A publishes again: B reads A's compacted files, same answers.
     a.publish().await.unwrap();
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 1);
     assert_all_equal(&run_all(&b, end).await, &fleet, "B over A's compacted data");
 }
 
-/// The stated rule for identical label sets: series ids include the receiving node's region, so
-/// one label set sent to nodes in two regions is two series (aggregations add them up), and sent
-/// to two nodes of one region it is one series whose samples merge, as on one node. No region
-/// label is added: senders label their region, like Prometheus external labels.
+/// Series ids include the receiving node's region: one label set sent to two regions is two
+/// series, and sent to two nodes of one region it is one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn identical_label_sets_on_two_nodes() {
     let root = tempfile::tempdir().unwrap();
@@ -511,15 +500,13 @@ async fn identical_label_sets_on_two_nodes() {
     let sum = run(&b, &q(r#","agg":{"op":"sum"}"#)).await;
     assert_eq!(sum.len(), 1);
     assert!((sum[0].3 - 6.0).abs() < 1e-9, "us 2 + eu latest sample (C's 4): {sum:?}");
-    // Without aggregation results are keyed by labels: the two series share one key, which
-    // holds one of their values. A label that tells the senders apart (cluster, region) avoids it.
+    // Results are keyed by labels, so the two series share one key. A sender label avoids it.
     let raw = run(&b, &q("")).await;
     assert_eq!(raw.len(), 1, "one result per label set: {raw:?}");
     assert!(raw[0].1 == "room=x" && (raw[0].3 == 2.0 || raw[0].3 == 4.0), "{raw:?}");
 }
 
-/// Two processes with one node.id: the one started last publishes; the older one, the stale one,
-/// fails every publish (counted). A restarted node is never held back by its predecessor.
+/// The older process fails every publish; a restarted node is never held back by its predecessor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn duplicate_node_id_the_newest_process_publishes() {
     let root = tempfile::tempdir().unwrap();
@@ -529,7 +516,6 @@ async fn duplicate_node_id_the_newest_process_publishes() {
         m.epoch
     };
     let open_as = |shared: &Path, dir: &str| Node::open(config(shared, &root.path().join(dir), "dup", "eu", &[]));
-    // Older first, then newer: the newer takes over at once, the older stops.
     let x = open_as(&shared, "x").await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let y = open_as(&shared, "y").await.unwrap();
@@ -541,7 +527,6 @@ async fn duplicate_node_id_the_newest_process_publishes() {
     y.publish().await.unwrap();
     assert_eq!(manifest_epoch(&shared), y.epoch);
 
-    // Newer first: the older one never overwrites it.
     let shared2 = root.path().join("shared2");
     let p = open_as(&shared2, "p").await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -550,7 +535,6 @@ async fn duplicate_node_id_the_newest_process_publishes() {
     assert!(p.publish().await.is_err(), "an older process does not publish over a newer one, even the first time");
     assert_eq!(manifest_epoch(&shared2), q.epoch);
 
-    // Restart: the new process of y publishes over its predecessor's manifest; x stays muted.
     let old_epoch = y.epoch;
     drop(y);
     let y = open_as(&shared, "y").await.unwrap();
@@ -559,8 +543,7 @@ async fn duplicate_node_id_the_newest_process_publishes() {
     assert_eq!(manifest_epoch(&shared), y.epoch);
     assert!(x.publish().await.is_err());
 
-    // A stopped process with a later epoch (its host's clock ran ahead, then stepped back): once
-    // its manifest has not been written for the grace, it no longer holds the running one back.
+    // A stopped process whose clock ran ahead gives way once its manifest is older than the grace.
     let shared3 = root.path().join("shared3");
     let z = open_as(&shared3, "z").await.unwrap();
     let file = shared3.join("objects").join(fleet::manifest_key("dup"));
@@ -579,10 +562,7 @@ async fn duplicate_node_id_the_newest_process_publishes() {
     assert_eq!(manifest_epoch(&shared3), z.epoch);
 }
 
-/// Copies come from shared storage, so anyone who can write there can write one. A copy that
-/// would run code, read files outside its publisher's prefix, does not match this node's tables,
-/// is not a catalog at all, or is too large, never reaches a query; nor does a manifest that does
-/// not name itself.
+/// Anyone who can write to shared storage can write a copy or a manifest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn untrusted_copies_are_refused_before_any_query_reads_them() {
     let root = tempfile::tempdir().unwrap();
@@ -600,11 +580,9 @@ async fn untrusted_copies_are_refused_before_any_query_reads_them() {
     let copy = Copy::of(&shared, &r.join("scratch"), "eu", "node-a");
     let own = points(&b).await;
     assert_eq!(own.1, 0);
-    // A local file of B's that a copy must never get to read.
     let secret = r.join("secret.txt");
     std::fs::write(&secret, "SECRET-7f3a").unwrap();
 
-    // metrics_points as a DuckLake view that reads a local file (same columns as the table).
     copy.publish(1001, false, &|c| {
         let cols: Vec<(String, String)> = c
             .prepare("SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = 'x' AND table_name = 'metrics_points' ORDER BY column_index")
@@ -632,13 +610,10 @@ async fn untrusted_copies_are_refused_before_any_query_reads_them() {
         .await
         .unwrap();
     assert_eq!(leaked, 0);
-    // A view in the metadata database itself (DuckLake would run it while reading the catalog).
     copy.publish(1002, true, &|c| {
         c.execute_batch(&format!("CREATE VIEW r.main.ducklake_extra AS SELECT content FROM read_text('{}')", secret.display())).unwrap()
     });
     refused(&b, own, r, "a view in the metadata database").await;
-    // Data files outside A's prefix: through `..`, next to it (a prefix of A's prefix is not
-    // A's), and in another node's prefix.
     let b_file = a_data_file(&objects, "us", "node-b");
     let canon = std::fs::canonicalize(&objects).unwrap();
     let rel = b_file.strip_prefix(objects.join("us/node-b")).unwrap();
@@ -657,17 +632,13 @@ async fn untrusted_copies_are_refused_before_any_query_reads_them() {
         });
         refused(&b, own, r, what).await;
     }
-    // Tables that differ from this node's.
     copy.publish(1006, false, &|c| c.execute_batch("CREATE TABLE x.extra (a INTEGER)").unwrap());
     refused(&b, own, r, "an extra table").await;
-    // Not a catalog: not gzip, and gzip of something that is not a DuckDB file. Refused for what
-    // they hold, so not downloaded again for the same snapshot.
     copy.publish_bytes(1007, b"not gzip at all");
     refused(&b, own, r, "a copy that is not gzip").await;
     copy.publish_bytes(1008, &gzip(&[7u8; 100_000]));
     refused(&b, own, r, "a copy that is not a DuckDB file").await;
 
-    // Too large, for nodes that allow less: once unpacked, and already compressed.
     copy.restore(1009);
     let small = open(&shared, r, "node-s", "us", &[("FLEET__MAX_COPY_BYTES", "64KB")]).await;
     assert!(copy.original.len() < 64 * 1024, "compressed it fits: {} bytes", copy.original.len());
@@ -677,13 +648,11 @@ async fn untrusted_copies_are_refused_before_any_query_reads_them() {
     assert_eq!(tiny.refresh_fleet(now_ms()).await.unwrap(), 0, "a copy larger than fleet.max_copy_bytes compressed");
     assert_eq!(errors(&tiny), 1);
 
-    // The untouched copy is read: the refusals above were about what the copies held.
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 1, "A's own copy");
     let with_a = points(&b).await;
     assert!(with_a.1 > 0 && with_a.0 == own.0 + with_a.1);
 
-    // Manifests that do not name themselves: node-x points at A's copy; node-y.json is a copy of
-    // A's manifest (which would pass every check of the copy, and show A's rows twice).
+    // node-y.json, a copy of A's manifest, would pass every check of the copy and show A's rows twice.
     let before = errors(&b);
     let m: serde_json::Value = serde_json::from_slice(&std::fs::read(objects.join(fleet::manifest_key("node-a"))).unwrap()).unwrap();
     let mut x = m.clone();
@@ -695,9 +664,7 @@ async fn untrusted_copies_are_refused_before_any_query_reads_them() {
     assert_eq!(points(&b).await, with_a, "A's rows once, not twice");
 }
 
-/// DuckLake reads its metadata database by table name, so anything else in it could run when it
-/// does: only `ducklake_*` tables in `main` pass, and every inlined-data table the catalog names
-/// must be one of them (DuckLake reads a missing one as a file).
+/// DuckLake reads its metadata database by table name, so anything else in it could run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_metadata_database_holds_only_ducklake_tables() {
     let root = tempfile::tempdir().unwrap();
@@ -732,15 +699,13 @@ async fn a_metadata_database_holds_only_ducklake_tables() {
         copy.publish(2001 + i as i64, true, &|c| c.execute_batch(sql).unwrap());
         refused(&b, own, r, what).await;
     }
-    // A DuckLake macro (DuckLake has no generated columns).
     copy.publish(2100, false, &|c| c.execute_batch("CREATE MACRO x.m(v) AS v + 1").unwrap());
     refused(&b, own, r, "a DuckLake macro").await;
     copy.restore(2101);
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 1, "the untouched copy passes");
 }
 
-/// A manifest is a few hundred bytes: a larger object is not read (a valid manifest with padding
-/// would otherwise pass), and the refusal is counted once.
+/// A valid manifest with padding would pass if it were read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn oversized_manifests_are_not_read() {
     let root = tempfile::tempdir().unwrap();
@@ -758,8 +723,7 @@ async fn oversized_manifests_are_not_read() {
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 1);
 }
 
-/// A manifest that cannot be fetched is a passing failure: the node's attached copy stays while it
-/// is fresh, and each such refresh is counted.
+/// A passing failure: each such refresh is counted.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_manifest_that_cannot_be_read_keeps_a_fresh_copy() {
@@ -780,13 +744,12 @@ async fn a_manifest_that_cannot_be_read_keeps_a_fresh_copy() {
     assert_eq!(errors(&b), 1, "counted");
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 1);
     assert_eq!(errors(&b), 2, "counted every time");
-    let stale = b.cfg.coordinator.snapshot_grace.ms() - 2 * 30_000 - 10_000;
+    let stale = stale_after(&b);
     assert_eq!(b.refresh_fleet(m.published_at_ms + stale + 1).await.unwrap(), 0, "until it is too old");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
-/// A refresh whose listing fails still drops the copies past their stale time, and a publisher's
-/// clock running ahead cannot make its copy look younger than storage saw it written.
+/// Also: a publisher's clock running ahead cannot make its copy look younger than storage saw it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_listing_still_drops_stale_copies() {
@@ -800,8 +763,7 @@ async fn a_failed_listing_still_drops_stale_copies() {
     let m = a.publish().await.unwrap();
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 1);
     let nodes = |n: &Node| n.metrics.fleet_nodes.load(std::sync::atomic::Ordering::Relaxed);
-    // B: grace 10m - 2 × 30s refresh - 10s query timeout.
-    let stale = b.cfg.coordinator.snapshot_grace.ms() - 2 * 30_000 - 10_000;
+    let stale = stale_after(&b);
     // A loop under _fleet/ makes the listing fail.
     let fleet_dir = shared.join("objects/_fleet");
     std::os::unix::fs::symlink(".", fleet_dir.join("loop")).unwrap();
@@ -812,7 +774,7 @@ async fn a_failed_listing_still_drops_stale_copies() {
     assert_eq!(points(&b).await.1, 0, "no view reads A's copy");
     std::fs::remove_file(fleet_dir.join("loop")).unwrap();
 
-    // A publisher whose clock runs an hour ahead: the manifest's last-modified time counts.
+    // A publisher whose clock runs an hour ahead.
     let mut ahead = serde_json::to_value(&m).unwrap();
     ahead["published_at_ms"] = (now_ms() + 3_600_000).into();
     std::fs::write(fleet_dir.join("node-a.json"), serde_json::to_vec(&ahead).unwrap()).unwrap();
@@ -820,8 +782,7 @@ async fn a_failed_listing_still_drops_stale_copies() {
     assert_eq!(b.refresh_fleet(now_ms() + stale + 5_000).await.unwrap(), 0, "stale by the time storage saw it written");
 }
 
-/// Spec Q19: publishing copies DuckLake's internal metadata database by name. A DuckDB or
-/// DuckLake upgrade that renames it fails here (and in CI) before it fails a fleet.
+/// An upgrade that renames DuckLake's internal metadata database fails here, not in a fleet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ducklake_metadata_database_keeps_its_name() {
     let root = tempfile::tempdir().unwrap();
@@ -840,9 +801,7 @@ async fn ducklake_metadata_database_keeps_its_name() {
     assert!(root.path().join("shared/objects").join(&m.catalog_key).is_file());
 }
 
-/// A copy is read while it is younger than the smaller of the two grace periods minus twice this
-/// node's refresh interval and its query timeout: past that the publisher may delete files it
-/// names before this node stops reading it.
+/// Past the smaller grace minus two refreshes and the query timeout, files the copy names may go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_is_dropped_before_the_smaller_grace_can_run_out() {
     let root = tempfile::tempdir().unwrap();
@@ -852,21 +811,18 @@ async fn a_copy_is_dropped_before_the_smaller_grace_can_run_out() {
     let c = open(&shared, r, "node-c", "us", &[("COORDINATOR__SNAPSHOT_GRACE", "130s")]).await;
     let m = a.publish().await.unwrap();
     assert_eq!(m.snapshot_grace_ms, 180_000, "the publisher's grace is in the manifest");
-    // The time a refresh takes counts too (checked again just before the swap): a little slack
-    // on the near side.
-    let slack = 3_000;
+    let refresh_duration_slack = 3_000;
     // B (grace 10m): A's 3m - 2 × B's 30s refresh - B's 10s query timeout.
     let limit = 180_000 - 2 * 30_000 - 10_000;
-    assert_eq!(b.refresh_fleet(m.published_at_ms + limit - slack).await.unwrap(), 1);
+    assert_eq!(b.refresh_fleet(m.published_at_ms + limit - refresh_duration_slack).await.unwrap(), 1);
     assert_eq!(b.refresh_fleet(m.published_at_ms + limit + 1).await.unwrap(), 0, "past the publisher's grace");
     // C (grace 130s, smaller than A's): C's own grace counts.
     let limit = 130_000 - 2 * 30_000 - 10_000;
-    assert_eq!(c.refresh_fleet(m.published_at_ms + limit - slack).await.unwrap(), 1);
+    assert_eq!(c.refresh_fleet(m.published_at_ms + limit - refresh_duration_slack).await.unwrap(), 1);
     assert_eq!(c.refresh_fleet(m.published_at_ms + limit + 1).await.unwrap(), 0, "past the reader's own grace");
 }
 
-/// A stopped node's manifest stays in storage: once it has not been written for the grace, the
-/// listing's last-modified time says so and it is not fetched every refresh.
+/// A stopped node's manifest stays in storage; the listing alone tells it is old.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manifests_not_written_for_the_grace_are_not_fetched() {
     let root = tempfile::tempdir().unwrap();
@@ -876,7 +832,6 @@ async fn manifests_not_written_for_the_grace_are_not_fetched() {
     a.publish().await.unwrap();
     let file = shared.join("objects").join(fleet::manifest_key("node-a"));
     let grace = b.cfg.coordinator.snapshot_grace.0;
-    // The content says "just published"; only the listing tells the manifest is old.
     let set_mtime = |t: std::time::SystemTime| std::fs::File::options().write(true).open(&file).unwrap().set_modified(t).unwrap();
     set_mtime(std::time::SystemTime::now() - grace - std::time::Duration::from_secs(60));
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 0, "skipped from the listing alone");
@@ -930,12 +885,11 @@ async fn a_broken_copy_never_keeps_the_views_on_stale_or_dropped_copies() {
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 2, "C's copy is attached again on the next refresh");
     assert_eq!(clusters(b.clone()).await, ["cluster=asia", "cluster=eu", "cluster=us"]);
 
-    // A now publishes a copy of another schema while C has gone quiet: A's copy is refused (its
-    // previous one is kept), and C, now stale, leaves the views anyway.
+    // A publishes a copy of another schema (refused) while C goes stale.
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     a.with_conn(|c| Ok(c.execute_batch("ALTER TABLE lake.metrics_points DROP COLUMN is_stale")?)).await.unwrap();
     a.publish().await.unwrap();
-    let stale = b.cfg.coordinator.snapshot_grace.ms() - 2 * 30_000 - 10_000;
+    let stale = stale_after(&b);
     let later = a_published + stale - 1_500;
     assert!(later > c_published + stale);
     let c_alias = "fleet_4";
@@ -945,9 +899,7 @@ async fn a_broken_copy_never_keeps_the_views_on_stale_or_dropped_copies() {
     assert_eq!(clusters(b.clone()).await, ["cluster=eu", "cluster=us"]);
 }
 
-/// Stored points of a materialized panel never miss accepted data, also when the data arrives at
-/// another node: a late sample there for a stored step makes this node recompute that step once
-/// the sample's copy is attached.
+/// Stored points never miss data that arrives late at another node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn late_samples_on_another_node_recompute_materialized_steps() {
     let root = tempfile::tempdir().unwrap();
@@ -1016,9 +968,7 @@ fn rate_panel() -> serde_json::Value {
         {"name": "r", "metric": "reqs_total", "fn": {"op": "rate", "window": "5m"}, "agg": {"op": "sum", "by": ["job"]}}]})
 }
 
-/// Restarts recompute only what is new. Another node restarting with the same catalog (a new
-/// epoch, no new rows) rewinds nothing; nor does this node restarting, which keeps what its stored
-/// points include of each other node next to them (`materialize.path`).
+/// What the stored points include of each other node is kept next to them (`materialize.path`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restarts_do_not_recompute_stored_points() {
     let root = tempfile::tempdir().unwrap();
@@ -1040,7 +990,6 @@ async fn restarts_do_not_recompute_stored_points() {
     assert!(b.materialize_since(now - 30 * 60_000, now).await.unwrap() > 0, "steps stored");
     assert_eq!(b.materialize(now).await.unwrap(), 0, "caught up");
 
-    // A restarts: a new epoch, the same catalog, nothing new.
     let a_epoch = a.epoch;
     drop(a);
     let a = open(&shared, r, "node-a", "eu", &[]).await;
@@ -1049,7 +998,6 @@ async fn restarts_do_not_recompute_stored_points() {
     assert_eq!(b.refresh_fleet(now_ms()).await.unwrap(), 1);
     assert_eq!(b.materialize(now).await.unwrap(), 0, "A's restart shows no new rows: nothing is recomputed");
 
-    // B restarts.
     drop(b);
     let b = open(&shared, r, "node-b", "us", &mat_env).await;
     b.set_materialized(panels.clone());
@@ -1058,7 +1006,6 @@ async fn restarts_do_not_recompute_stored_points() {
     let stored: i64 = b.with_conn(|c| Ok(c.query_row("SELECT count(*) FROM mat.panel_points", [], |r| r.get(0))?)).await.unwrap();
     assert!(stored > 0);
 
-    // New rows of A for a stored step after both restarts are still noticed.
     let mut late = data(&a, "eu", 1, 4, now - 20 * 60_000);
     late.spans.clear();
     for p in &mut late.points {
@@ -1071,8 +1018,7 @@ async fn restarts_do_not_recompute_stored_points() {
     assert!(b.materialize(now).await.unwrap() > 0, "steps from A's new rows on are recomputed");
 }
 
-/// A data file without statistics says nothing about how old its rows are: stored steps are
-/// recomputed from the earliest one (no arithmetic on "the oldest possible time").
+/// A file without statistics says nothing about how old its rows are.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_without_file_statistics_recomputes_from_the_earliest_stored_step() {
     let root = tempfile::tempdir().unwrap();
@@ -1094,8 +1040,7 @@ async fn a_copy_without_file_statistics_recomputes_from_the_earliest_stored_step
     assert!(b.materialize(now).await.expect("the rewind handles a time before every stored step") > 0, "recomputed");
 }
 
-/// A catalog written for another object prefix (node.region/node.id changed) is refused with a
-/// message that says why and what to do.
+/// Changing node.region or node.id gives a message that says why and what to do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_catalog_written_for_another_prefix_fails_clearly() {
     let root = tempfile::tempdir().unwrap();

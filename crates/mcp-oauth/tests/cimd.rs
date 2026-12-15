@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const VERIFIER: &str = "a-pkce-verifier-that-is-long-enough-to-be-valid-0123456789";
 
-/// The client's side: its metadata documents (good and broken), counting fetches.
 async fn client_host(fetches: Arc<AtomicUsize>) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
@@ -109,7 +108,6 @@ async fn a_client_signs_in_with_its_metadata_document() {
             agent().get(&format!("{issuer}/.well-known/oauth-authorization-server")).call().unwrap().body_mut().read_json().unwrap();
         assert_eq!(meta["client_id_metadata_document_supported"], true);
 
-        // The document names the client; its host is shown next to the name.
         let id = format!("{host}/client.json");
         let (status, page) = authorize(&issuer, &id);
         assert_eq!(status, 200, "{page}");
@@ -149,8 +147,7 @@ async fn a_client_signs_in_with_its_metadata_document() {
         assert_eq!(authorize(&issuer, &id).0, 200);
         assert_eq!(n.load(Ordering::SeqCst), 1);
 
-        // Documents that break the rules are refused on the page, never redirected to, and the
-        // page does not say what the remote server answered (it is not a probe).
+        // The page must not say what the remote server answered: it is not a probe.
         for path in ["/mismatch.json", "/moved.json", "/big.json", "/page.json", "/missing.json"] {
             let (status, page) = authorize(&issuer, &format!("{host}{path}"));
             assert_eq!(status, 400, "{path}");

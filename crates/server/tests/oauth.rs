@@ -24,8 +24,7 @@ async fn start() -> Node1 {
     start_with(None, &mcp_oauth::hash_password("reader passphrase").unwrap()).await
 }
 
-/// A node with its own data, the OAuth store at `store` (default: in its own directory), and
-/// this password hash for `reader`.
+/// `store` defaults to a file in the node's own directory.
 async fn start_with(store: Option<&std::path::Path>, reader: &str) -> Node1 {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let dir = tempfile::tempdir().unwrap();
@@ -51,7 +50,7 @@ async fn start_with(store: Option<&std::path::Path>, reader: &str) -> Node1 {
     Node1 { url, store, _dir: dir }
 }
 
-/// A client that shows every status and never follows redirects (the test reads `Location`).
+/// Never follows redirects: the tests read `Location`.
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).build().into()
 }
@@ -119,13 +118,12 @@ fn authorize_url(url: &str, client: &str, redirect: &str) -> String {
     format!("{url}/oauth/authorize?{q}")
 }
 
-/// The login id from the consent page's form.
 fn login_id(page: &str) -> String {
     let at = page.find("name=login value=\"").unwrap() + "name=login value=\"".len();
     page[at..].split('"').next().unwrap().to_string()
 }
 
-/// Signs in on the login page; the query of the redirect back to the client.
+/// Returns the query of the redirect back to the client.
 fn sign_in(url: &str, client: &str, user: &str, password: &str) -> HashMap<String, String> {
     let page = get(&authorize_url(url, client, CALLBACK));
     assert_eq!(page.status, 200, "{}", page.body);
@@ -168,7 +166,6 @@ async fn a_connector_signs_in_and_uses_mcp() {
     let url = n.url.clone();
     tokio::task::spawn_blocking(move || flow(&url)).await.unwrap();
 
-    // Clients and refresh tokens survive a restart; the file holds no token, only hashes.
     let saved = std::fs::read_to_string(&n.store).unwrap();
     let v: Value = serde_json::from_str(&saved).unwrap();
     assert!(!v["clients"].as_object().unwrap().is_empty() && !v["refresh"].as_object().unwrap().is_empty(), "{saved}");
@@ -193,7 +190,6 @@ async fn a_new_password_signs_out_the_old_sign_ins() {
     })
     .await
     .unwrap();
-    // A restart with the same hash keeps the sign-in.
     let same = start_with(Some(&first.store), &hash).await;
     let url = same.url.clone();
     let (c, r) = (client.clone(), refresh1.clone());
@@ -204,7 +200,6 @@ async fn a_new_password_signs_out_the_old_sign_ins() {
     })
     .await
     .unwrap();
-    // A restart with a new password ends it.
     let changed = start_with(Some(&first.store), &mcp_oauth::hash_password("a new passphrase").unwrap()).await;
     let url = changed.url.clone();
     tokio::task::spawn_blocking(move || {
@@ -221,7 +216,7 @@ async fn a_new_password_signs_out_the_old_sign_ins() {
 }
 
 fn flow(url: &str) {
-    // 1. Discovery: the 401 on /mcp points at the protected-resource metadata.
+    // Discovery starts from the 401 on /mcp.
     let r = read(agent().post(&format!("{url}/mcp")).header("Content-Type", "application/json").send("{}"));
     assert_eq!(r.status, 401);
     let wa = r.header("www-authenticate");
@@ -235,12 +230,10 @@ fn flow(url: &str) {
     assert_eq!(asm["token_endpoint"], format!("{url}/oauth/token"));
     assert_eq!(get(&format!("{url}/.well-known/oauth-authorization-server")).header("access-control-allow-origin"), "*");
     assert_eq!(asm["client_id_metadata_document_supported"], true);
-    // A discovery document this node does not serve is a 404, not the web UI's page (clients
-    // probing for OpenID Connect must not get HTML).
     let oidc = get(&format!("{url}/.well-known/openid-configuration"));
-    assert_eq!(oidc.status, 404, "{}", oidc.body);
+    assert_eq!(oidc.status, 404, "an OpenID Connect probe gets no HTML: {}", oidc.body);
 
-    // 2. Registration: public clients, safe redirect URIs only.
+    // Registration takes public clients with safe redirect URIs only.
     let bad = read(agent().post(&format!("{url}/oauth/register")).send_json(json!({"redirect_uris": ["http://evil.example/cb"]})));
     assert_eq!((bad.status, bad.json()["error"].as_str()), (400, Some("invalid_redirect_uri")));
     let huge = json!({"client_name": "x".repeat(5000), "redirect_uris": [CALLBACK]});
@@ -248,8 +241,7 @@ fn flow(url: &str) {
     assert_eq!((big.status, big.json()["error"].as_str()), (400, Some("invalid_client_metadata")), "anyone may register: a size cap");
     let client = register(url, "Claude <script>alert(1)</script>");
 
-    // 3. The login page: names the client (escaped), cannot be framed; a foreign redirect URI
-    // is refused on the page, never redirected to.
+    // A foreign redirect URI is refused on the login page, never redirected to.
     let page = get(&authorize_url(url, &client, CALLBACK));
     assert_eq!(page.status, 200);
     assert!(page.body.contains("Claude &lt;script&gt;") && !page.body.contains("<script>"), "{}", page.body);
@@ -262,7 +254,6 @@ fn flow(url: &str) {
     let unknown = get(&authorize_url(url, "no-such-client", CALLBACK));
     assert_eq!(unknown.status, 400);
 
-    // A wrong password shows the page again; the right one sends a code with state and iss.
     let login = login_id(&page.body);
     let wrong =
         form(&format!("{url}/oauth/authorize"), &[("login", &login), ("username", "reader"), ("password", "guess"), ("action", "allow")]);
@@ -271,7 +262,6 @@ fn flow(url: &str) {
     let q = sign_in(url, &client, "reader", "reader passphrase");
     assert_eq!((q["state"].as_str(), q["iss"].as_str()), ("xyz", url));
 
-    // Deny goes back to the client as access_denied.
     let page = get(&authorize_url(url, &client, CALLBACK));
     let deny = form(&format!("{url}/oauth/authorize"), &[("login", &login_id(&page.body)), ("action", "deny")]);
     assert!(
@@ -280,7 +270,7 @@ fn flow(url: &str) {
         deny.header("location")
     );
 
-    // 4. The code: PKCE must match, and it works once.
+    // The code needs a matching PKCE verifier and works once.
     let wrong_verifier = exchange(url, &client, &q["code"], &"x".repeat(50));
     assert_eq!(wrong_verifier.json()["error"], "invalid_grant");
     let q = sign_in(url, &client, "reader", "reader passphrase");
@@ -294,7 +284,7 @@ fn flow(url: &str) {
     assert_eq!(exchange(url, &client, &q["code"], VERIFIER).json()["error"], "invalid_grant", "a code is single-use");
     let (access, refresh1) = (t["access_token"].as_str().unwrap().to_string(), t["refresh_token"].as_str().unwrap().to_string());
 
-    // 5. The token on /mcp: tools follow the account's scopes.
+    // Tools on /mcp follow the account's scopes.
     assert_eq!(mcp(url, &access, "initialize").status, 200);
     let names = tools(url, &access);
     assert!(names.contains(&"run_tqs".to_string()) && !names.contains(&"save_panel".to_string()), "{names:?}");
@@ -312,14 +302,13 @@ fn flow(url: &str) {
     );
     assert_eq!(admin_ingest.status, 403, "not even an admin sign-in ingests");
 
-    // A password never comes in a URL: the callback is for providers that redirect.
+    // The callback is for providers that redirect: a password never comes in a URL.
     let page = get(&authorize_url(url, &client, CALLBACK));
     let cb = get(&format!("{url}/oauth/callback?state={}&username=reader&password=reader%20passphrase", login_id(&page.body)));
     assert_eq!(cb.status, 400);
     assert!(cb.header("location").is_empty());
 
-    // 6. Refresh rotates, without extending the sign-in; presenting a rotated-out token again
-    // ends the whole grant.
+    // Presenting a rotated-out refresh token again ends the whole grant.
     let r2 = refresh(url, &client, &refresh1);
     assert_eq!(r2.status, 200, "{}", r2.body);
     let r2 = r2.json();
@@ -333,13 +322,13 @@ fn flow(url: &str) {
     assert_eq!(mcp(url, &access2, "initialize").status, 401);
     assert_eq!(mcp(url, &access, "initialize").status, 401);
 
-    // 7. Revocation (RFC 7009): a refresh token ends its grant.
+    // RFC 7009 revocation.
     let br = bt["refresh_token"].as_str().unwrap();
     assert_eq!(form(&format!("{url}/oauth/revoke"), &[("token", br)]).status, 200);
     assert_eq!(mcp(url, bt["access_token"].as_str().unwrap(), "initialize").status, 401);
     assert_eq!(form(&format!("{url}/oauth/revoke"), &[("token", "never-issued")]).status, 200);
 
-    // A live grant stays in the store for the restart check.
+    // Leaves a live grant in the store for the restart check.
     let q = sign_in(url, &client, "reader", "reader passphrase");
     assert_eq!(exchange(url, &client, &q["code"], VERIFIER).status, 200);
 }

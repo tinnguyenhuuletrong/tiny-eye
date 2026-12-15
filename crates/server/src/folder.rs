@@ -1,23 +1,17 @@
-//! The config folder (CLAUDE.md principle 4): `tiny-eye.yaml` and `dashboards/` in one folder
-//! that is a git repository, with `data/` beside them and ignored.
-//!
-//! - The first start writes the config (and the example dashboards when there are none).
-//! - Every save commits the files it names; tiny-eye never commits anything else.
-//! - No history when git is missing, or the folder is inside another repository, `/` or your
-//!   home folder: saves still work.
+//! The config folder (CLAUDE.md principle 4): `tiny-eye.yaml` and `dashboards/` in one git
+//! repository, with `data/` beside them and ignored. Every save commits only the files it names.
+//! Without history (no git, or a folder inside another repository), saves still work.
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
-/// The config a first start writes: comments only, so every value is the built-in default.
+/// Comments only, so every value is the built-in default.
 pub const STARTER: &str = include_str!("../../../config/starter.yaml");
-/// The dashboards a first start writes when the folder has none.
 const EXAMPLE_DASHBOARDS: [(&str, &str); 1] = [("self.yaml", include_str!("../../../dashboards/self.yaml"))];
 
-/// Writes the starter config to `file` if it does not exist. Returns whether it did: this is a
-/// first start.
+/// Returns whether this is a first start.
 pub fn write_starter(file: &Path) -> Result<bool> {
     if file.exists() {
         return Ok(false);
@@ -29,7 +23,6 @@ pub fn write_starter(file: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Writes the example dashboards into `dir` if it does not exist.
 pub fn write_examples(dir: &Path) -> Result<()> {
     if dir.exists() {
         return Ok(());
@@ -41,30 +34,28 @@ pub fn write_examples(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A folder tiny-eye commits to. Commits are serialised: two saves never race on git's index.
 #[derive(Debug)]
 pub struct Repo {
     dir: PathBuf,
-    lock: Mutex<()>,
+    one_commit_at_a_time: Mutex<()>,
 }
 
 impl Repo {
-    /// `dir` as a repository, made with `git init` and a `.gitignore` of `data/` if it is in
-    /// none. `Err` says why there is no history.
+    /// Runs `git init` when `dir` is in no repository. `Err` says why there is no history.
     pub fn open(dir: &Path) -> Result<Repo, String> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         Self::open_with(dir, home.as_deref(), Path::new("git"))
     }
 
     fn open_with(dir: &Path, home: Option<&Path>, git: &Path) -> Result<Repo, String> {
-        if dir.parent().is_none() || home.is_some_and(|h| same(h, dir)) {
+        if dir.parent().is_none() || home.is_some_and(|h| same_folder(h, dir)) {
             return Err(format!("{} holds more than tiny-eye: put the config in a folder of its own for git history", dir.display()));
         }
         if git_in(git, dir, &["--version"]).is_err() {
             return Err("git is not installed: saves work, but have no history".into());
         }
         match git_in(git, dir, &["rev-parse", "--show-toplevel"]) {
-            Ok(top) if same(Path::new(top.trim()), dir) => {}
+            Ok(top) if same_folder(Path::new(top.trim()), dir) => {}
             Ok(top) => {
                 return Err(format!("{} is inside the git repository {}: tiny-eye does not commit to it", dir.display(), top.trim()));
             }
@@ -75,14 +66,13 @@ impl Repo {
                 }
             }
         }
-        Ok(Repo { dir: dir.to_path_buf(), lock: Mutex::new(()) })
+        Ok(Repo { dir: dir.to_path_buf(), one_commit_at_a_time: Mutex::new(()) })
     }
 
-    /// Commits the changes to `paths` (files or folders, plus `.gitignore`) with `message`. Only
-    /// paths inside the folder count: never the folder itself (it would take every file there) or
-    /// a path outside it. Returns whether there was anything to commit.
+    /// Never commits the folder itself (it would take every file there) or a path outside it.
+    /// Returns whether there was anything to commit.
     pub fn commit(&self, paths: &[&Path], message: &str) -> Result<bool> {
-        let _one = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.one_commit_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::fs::canonicalize(&self.dir)?;
         let inside = |p: &&&Path| std::fs::canonicalize(p).is_ok_and(|p| p.starts_with(&dir) && p != dir);
         let mut add: Vec<String> = paths.iter().filter(inside).map(|p| p.display().to_string()).collect();
@@ -101,7 +91,6 @@ impl Repo {
         Ok(true)
     }
 
-    /// Whether the repository has a commit yet.
     pub fn has_history(&self) -> bool {
         self.git(&["rev-parse", "--verify", "-q", "HEAD"]).is_ok()
     }
@@ -115,12 +104,11 @@ impl Repo {
     }
 }
 
-/// Whether two paths name the same folder.
-fn same(a: &Path, b: &Path) -> bool {
+fn same_folder(a: &Path, b: &Path) -> bool {
     matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// Runs git in `dir`: its stdout, or an error with its stderr.
+/// Returns stdout, or an error with stderr.
 fn git_in(git: &Path, dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new(git)
         .arg("-C")
@@ -225,7 +213,6 @@ mod tests {
         std::fs::create_dir_all(other.path().join("boards")).unwrap();
         std::fs::write(other.path().join("boards/x.yaml"), "x").unwrap();
         let outside = d.path().join("..").join(other.path().file_name().unwrap()).join("boards");
-        // dashboards.dir `.` (the folder itself) or `../boards` (outside): never added.
         assert!(!r.commit(&[d.path(), &outside], "nothing of ours").unwrap());
         assert!(r.commit(&[&d.path().join("tiny-eye.yaml"), d.path(), &outside], "config").unwrap());
         assert_eq!(git(d.path(), &["ls-files"]), [".gitignore", "tiny-eye.yaml"], "notes.txt and tiny-eye.env stay out");

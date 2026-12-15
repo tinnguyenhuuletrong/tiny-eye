@@ -1,5 +1,4 @@
-//! One function per `operationId` in api/openapi.yaml. The generated router calls these; a
-//! missing one is a compile error.
+//! One function per `operationId` in api/openapi.yaml. A missing one is a compile error.
 
 use crate::AppState;
 use crate::api::types::*;
@@ -32,8 +31,8 @@ fn problems(ps: Vec<tqs::Problem>) -> ProblemResponse {
     }
 }
 
-/// Problems of a query body. A body that is not JSON at all (`curl -d key=value`, a file name
-/// without `@`, YAML) gets a pointer to what a body should be.
+/// A body that is not JSON at all (`curl -d key=value`, a file name without `@`, YAML) gets a
+/// pointer to what a body should be.
 fn query_problems(body: &str, ps: Vec<tqs::Problem>) -> ProblemResponse {
     let mut r = problems(ps);
     if serde_json::from_str::<serde::de::IgnoredAny>(body).is_err() {
@@ -143,7 +142,6 @@ fn problem(code: &'static str, path: &str, message: String) -> Response {
     bad(vec![tqs::Problem { code, path: path.into(), message }])
 }
 
-/// The UI's new state of a dashboard → validated → `<dashboards dir>/<id>.yaml` → served.
 pub async fn save_dashboard(State(st): State<AppState>, Path(id): Path<String>, body: String) -> Response {
     let d: engine::dashboards::Dashboard = match serde_json::from_str(&body) {
         Ok(d) => d,
@@ -155,7 +153,7 @@ pub async fn save_dashboard(State(st): State<AppState>, Path(id): Path<String>, 
     persist(&st, id, move |_| d).await
 }
 
-/// One panel added or replaced (by `query.id`); the dashboard is created if it does not exist.
+/// Creates the dashboard if it does not exist.
 pub async fn save_panel(State(st): State<AppState>, Path((id, panel_id)): Path<(String, String)>, body: String) -> Response {
     let panel: engine::dashboards::Panel = match serde_json::from_str(&body) {
         Ok(p) => p,
@@ -180,10 +178,8 @@ pub async fn save_panel(State(st): State<AppState>, Path((id, panel_id)): Path<(
     .await
 }
 
-/// Builds dashboard `id`'s new state from its current one (`None` if new), validates it, writes
-/// `<dashboards dir>/<id>.yaml` and serves it. One write lock spans the read, the file write and
-/// the in-memory replace: concurrent saves are serialised, none is lost, and readers never see
-/// memory and file disagree.
+/// One write lock spans the read, the file write and the in-memory replace: no concurrent save
+/// is lost, and readers never see memory and file disagree.
 async fn persist(
     st: &AppState,
     id: String,
@@ -193,7 +189,7 @@ async fn persist(
     let (ds, node, repo) = (st.dashboards.clone(), st.node.clone(), st.repo.clone());
     let saved = tokio::task::spawn_blocking(move || -> Result<(engine::dashboards::Dashboard, std::path::PathBuf), SaveError> {
         let mut ds = ds.write().unwrap_or_else(|e| e.into_inner());
-        // Not loaded at start: its file may have appeared since; build on it, never over it.
+        // Its file may have appeared since the start: build on it, never over it.
         let fresh = match ds.iter().any(|x| x.id == id) {
             true => None,
             false => engine::dashboards::read(&dir, &id),
@@ -205,7 +201,7 @@ async fn persist(
             None => ds.push(d.clone()),
         }
         node.set_materialized(engine::dashboards::materialized(&ds));
-        // The file is saved either way; a failed commit only costs this change its history.
+        // A failed commit only costs this change its history.
         if let Some(r) = repo
             && let Err(e) = r.commit(&[&path], &format!("dashboard {} saved", d.id))
         {
@@ -241,8 +237,7 @@ fn hdr(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     h.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// Ingest rows decoded by [`receivers::bounded`]: a bad body is the client's error (400), a task
-/// that could not run is ours (500).
+/// A bad body is the client's error (400); a task that could not run is ours (500).
 async fn decode_and_admit(st: &AppState, f: impl FnOnce() -> anyhow::Result<Rows> + Send + 'static, ok: StatusCode) -> Response {
     match receivers::bounded(f).await {
         Ok(rows) => admit(st, rows, ok).await,
@@ -250,8 +245,7 @@ async fn decode_and_admit(st: &AppState, f: impl FnOnce() -> anyhow::Result<Rows
     }
 }
 
-/// The `Content-Encoding` and `Content-Type` of a request, owned for [`receivers::bounded`].
-fn encodings(h: &HeaderMap) -> (Option<String>, Option<String>) {
+fn encoding_and_type(h: &HeaderMap) -> (Option<String>, Option<String>) {
     (hdr(h, header::CONTENT_ENCODING).map(String::from), hdr(h, header::CONTENT_TYPE).map(String::from))
 }
 
@@ -262,7 +256,7 @@ pub async fn prom_remote_write(State(st): State<AppState>, body: Bytes) -> Respo
 
 pub async fn otlp_metrics(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let (t, r) = (st.node.cfg.node.tenant.clone(), st.node.cfg.node.region.clone());
-    let (enc, ct) = encodings(&headers);
+    let (enc, ct) = encoding_and_type(&headers);
     let rows = move || {
         let (rows, skipped) = receivers::otlp_metrics(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?, &t, &r)?;
         if skipped > 0 {
@@ -274,24 +268,22 @@ pub async fn otlp_metrics(State(st): State<AppState>, headers: HeaderMap, body: 
 }
 
 pub async fn otlp_traces(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let (enc, ct) = encodings(&headers);
+    let (enc, ct) = encoding_and_type(&headers);
     decode_and_admit(&st, move || receivers::otlp_traces(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?), StatusCode::OK)
         .await
 }
 
 pub async fn otlp_logs(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let (enc, ct) = encodings(&headers);
+    let (enc, ct) = encoding_and_type(&headers);
     decode_and_admit(&st, move || receivers::otlp_logs(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?), StatusCode::OK).await
 }
 
 pub async fn loki_push(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let (enc, _) = encodings(&headers);
+    let (enc, _) = encoding_and_type(&headers);
     decode_and_admit(&st, move || receivers::loki_push(&receivers::decompress(enc.as_deref(), &body)?), StatusCode::NO_CONTENT).await
 }
 
-/// MCP over streamable HTTP (SPEC §10): one JSON-RPC message in, one JSON response out (`202`
-/// for a notification). Tool calls run in-process through the same router with the caller's
-/// `Authorization`, so they get the API's validation and that token's scopes.
+/// SPEC §10: one JSON-RPC message in, one JSON response out.
 pub async fn mcp_http(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let rpc_error =
         |code: i64, message: &str| Json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}}));
@@ -311,7 +303,7 @@ pub async fn mcp_http(State(st): State<AppState>, headers: HeaderMap, body: Byte
     }
 }
 
-/// No server-initiated stream: `405`, which the streamable HTTP transport allows for `GET`.
+/// The streamable HTTP transport allows `405` for `GET`.
 pub async fn mcp_http_stream() -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")], "this server sends no event stream; POST JSON-RPC messages\n")
         .into_response()
@@ -334,7 +326,6 @@ mod tests {
             m[0].starts_with("schema $: ") && m[0].ends_with("the body must be a TQS JSON document (see docs/examples/query-cookbook.md)"),
             "{m:?}"
         );
-        // JSON with a wrong shape: the problem's own path and message are enough.
         let m = messages(r#"{"tqs":"3","id":"x"}"#);
         assert!(!m[0].contains("must be a TQS JSON document"), "{m:?}");
     }

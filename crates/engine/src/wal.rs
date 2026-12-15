@@ -1,9 +1,6 @@
-//! Write-ahead log for `durability: wal` (SPEC §5.2): a request is acknowledged only after
-//! its rows are fsynced. Writers hand records to one thread that drains everything queued,
-//! writes it, and issues one fsync for the whole group (group commit).
-//!
-//! One segment per flush sequence: `<dir>/<epoch>-<seq>.wal`. A segment is deleted once its
-//! envelope is in object storage; segments still present at start are replayed.
+//! Write-ahead log for `durability: wal` (SPEC §5.2): a request is acked only after fsync. One
+//! thread drains everything queued and fsyncs the whole group once (group commit).
+//! One segment per flush sequence, `<dir>/<epoch>-<seq>.wal`, replayed at start if still there.
 //! Record framing: `u32 len (LE) ‖ u8 table index ‖ Arrow IPC stream` — a torn tail is ignored.
 
 use crate::tables::Table;
@@ -57,7 +54,7 @@ impl Wal {
         Ok(Wal { dir: dir.to_path_buf(), epoch, tx })
     }
 
-    /// Durably append encoded frames to segment `seq`; returns after fsync.
+    /// Returns after fsync.
     pub async fn append(&self, seq: i64, frames: Vec<u8>) -> Result<()> {
         let (done, wait) = oneshot::channel();
         self.tx.send(Req { seq, frames, done }).map_err(|_| anyhow::anyhow!("WAL thread stopped"))?;
@@ -65,7 +62,7 @@ impl Wal {
         Ok(())
     }
 
-    /// Forget segment `seq` of this epoch (its rows are in object storage now).
+    /// Call once the segment's rows are in object storage.
     pub fn remove(&self, seq: i64) {
         let _ = std::fs::remove_file(segment(&self.dir, self.epoch, seq));
     }
@@ -87,7 +84,6 @@ impl Wal {
         Ok(out)
     }
 
-    /// Every complete record of a segment.
     pub fn read(path: &Path) -> Result<Vec<(Table, RecordBatch)>> {
         let mut buf = Vec::new();
         File::open(path)?.read_to_end(&mut buf)?;

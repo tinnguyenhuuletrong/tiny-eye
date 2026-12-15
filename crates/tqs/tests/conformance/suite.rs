@@ -1,7 +1,5 @@
-//! The TQS coverage suite. Three kinds of evidence:
-//! 1. metrics cases: TQS result vs Prometheus 3 on the same fixtures, point by point;
-//! 2. spans/logs/trace cases: TQS result vs an independent Rust computation over the fixtures;
-//! 3. validation cases: queries that must be refused, each with the problem code it must carry.
+//! Metric cases are checked against Prometheus 3, spans/logs/trace cases against a separate Rust
+//! computation, and validation cases by the problem code they must carry.
 
 use crate::fixtures::{self, Log, T0};
 use crate::promref::{Points, Prom};
@@ -339,9 +337,8 @@ fn metric_cases() -> Vec<MetricCase> {
     v
 }
 
-/// Real panels of the Margince Grafana board (PromQL recorded in margince-qc's
-/// `shared/stag-dashboards.csv`), each hand-translated to TQS. Grafana substitutes
-/// `$namespace` and `$__range`; the PromQL here is the panel text after that substitution.
+/// Real Grafana panels, hand-translated to TQS. The PromQL is the panel text after Grafana
+/// replaced `$namespace` and `$__range`.
 fn dashboard_cases() -> Vec<(String, String, J, &'static str, String, bool)> {
     let range_s = (TO - FROM) / 1000;
     let ns_m = || m("kubernetes_namespace", "=", "$namespace");
@@ -660,8 +657,6 @@ fn run_divergences(conn: &Connection, prom: &Prom, out: &mut Vec<CaseResult>) ->
     Ok(())
 }
 
-// ---------- spans / logs / traces vs an independent Rust computation ----------
-
 fn r7(mut xs: Vec<f64>, q: f64) -> f64 {
     xs.sort_by(f64::total_cmp);
     let h = (xs.len() - 1) as f64 * q;
@@ -726,12 +721,10 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
     let run = |j: &J, output: &str| ours(conn, j, output);
     let svc = |s: &Span| format!("service_name={}", s.service);
 
-    // S1 span rate by service.
     let exp = bucketed(spans, start_ms, svc, STEP, FROM, TO, |v| Some(v.len() as f64 / 60.0));
     let (got, ms) =
         run(&tsj(json!([{"name": "a", "spans": [], "measure": {"op": "rate"}, "agg": {"by": ["service_name"]}}]), json!([]), STEP), "a")?;
     out.push(compare("S1", "spans vs Rust", "span rate by service", "count / step, by start time", &exp, &got, ms));
-    // S2 error count by service.
     let errs: Vec<Span> = spans.iter().filter(|s| s.status == 2).cloned().collect();
     let exp = bucketed(&errs, start_ms, svc, STEP, FROM, TO, |v| Some(v.len() as f64));
     let (got, ms) = run(
@@ -743,8 +736,8 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         "a",
     )?;
     out.push(compare("S2", "spans vs Rust", "error count by service", "count where status=error", &exp, &got, ms));
-    // S3 p95 duration of internal payment spans, 10 min steps.
-    let pay: Vec<Span> = spans.iter().filter(|s| s.service == "payment" && fixtures::span_kind(s) == 1).cloned().collect();
+    let pay: Vec<Span> =
+        spans.iter().filter(|s| s.service == "payment" && fixtures::span_kind(s) == fixtures::SPAN_KIND_INTERNAL).cloned().collect();
     let exp = bucketed(
         &pay,
         start_ms,
@@ -763,7 +756,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         "a",
     )?;
     out.push(compare("S3", "spans vs Rust", "p95 duration (exact, ad hoc)", "R-7 quantile", &exp, &got, ms));
-    // S4 error % by service with fill zero.
     let all = bucketed(spans, start_ms, svc, step, FROM, TO, |v| Some(v.len() as f64));
     let err = bucketed(&errs, start_ms, svc, step, FROM, TO, |v| Some(v.len() as f64));
     let exp: Series = all.iter().map(|(k, a)| (k.clone(), err.get(k).copied().unwrap_or(0.0) / a * 100.0)).collect();
@@ -777,7 +769,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         "pct",
     )?;
     out.push(compare("S4", "spans vs Rust", "error % by service (fill zero)", "errors/all*100, 0 when no errors", &exp, &got, ms));
-    // S5 table: refund route over 50 ms, by service, over the whole range.
     let mut exp = Series::new();
     for s in spans
         .iter()
@@ -791,7 +782,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         "a",
     )?;
     out.push(compare("S5", "spans vs Rust", "attribute + duration filter, table", "count over (from, to]", &exp, &got, ms));
-    // S6 regex on span name, avg duration.
     let db: Vec<Span> = spans.iter().filter(|s| s.name.starts_with("SELECT")).cloned().collect();
     let exp = bucketed(
         &db,
@@ -812,7 +802,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
     )?;
     out.push(compare("S6", "spans vs Rust", "regex on span name, avg duration", "mean", &exp, &got, ms));
 
-    // Logs.
     let lms = |l: &Log| l.ts_ns / 1_000_000;
     let exp =
         bucketed(logs, lms, |l| format!("severity_text={}", fixtures::severity_text(l.severity)), step, FROM, TO, |v| Some(v.len() as f64));
@@ -829,7 +818,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
     )?;
     out.push(compare("L2", "logs vs Rust", "substring search count, table", "count", &exp, &got, ms));
 
-    // Lists.
     let list = |j: J| -> Result<(Vec<Vec<(String, String)>>, f64)> {
         let t = Tqs::parse(&j.to_string()).map_err(|p| anyhow!("{p:?}"))?;
         let r = t.validate(TO).map_err(|p| anyhow!("validation: {p:?}"))?;
@@ -840,7 +828,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
     let cell = |row: &Vec<(String, String)>, name: &str| row.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or_default();
     let hexid = |id: &[u8; 16]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
 
-    // L3 log search, newest first.
     let mut exp: Vec<&Log> = logs.iter().filter(|l| l.body.contains("declined") && lms(l) > FROM && lms(l) <= TO).collect();
     exp.sort_by(|a, b| b.ts_ns.cmp(&a.ts_ns).then(a.body.cmp(&b.body)));
     let exp: Vec<String> = exp.iter().take(20).map(|l| l.body.clone()).collect();
@@ -857,7 +844,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         detail: format!("{} rows, order identical: {}", got.len(), got == exp),
         ms,
     });
-    // L4 patterns.
     let mut counts: HashMap<u64, usize> = HashMap::new();
     for l in logs.iter().filter(|l| lms(l) > FROM && lms(l) <= TO) {
         *counts.entry(fixtures::pattern_hash(&l.body)).or_default() += 1;
@@ -884,7 +870,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         ),
         ms,
     });
-    // L5 logs of one trace.
     let probe = spans
         .iter()
         .find(|s| s.service == "payment" && s.status == 2 && start_ms(s) > FROM && start_ms(s) <= TO)
@@ -904,7 +889,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         ms,
     });
 
-    // T1 trace search.
     let mut traces: BTreeMap<[u8; 16], Vec<&Span>> = BTreeMap::new();
     for s in spans.iter().filter(|s| start_ms(s) > FROM && start_ms(s) <= TO) {
         traces.entry(s.trace_id).or_default().push(s);
@@ -934,7 +918,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         detail: format!("{} traces, order identical: {}", got.len(), got == exp_ids),
         ms,
     });
-    // T2 waterfall of a complete cross-region trace.
     let full = traces.iter().find(|(_, v)| v.len() == 5).map(|(k, _)| *k).ok_or_else(|| anyhow!("no complete trace"))?;
     let (rows, ms) = list(json!({"tqs": "3", "id": "case", "kind": "trace", "trace_id": hexid(&full)}))?;
     let shape: Vec<String> =
@@ -949,7 +932,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
         detail: shape.join(" → "),
         ms,
     });
-    // T3 waterfall with a lost parent span.
     let (rows, ms) = list(json!({"tqs": "3", "id": "case", "kind": "trace", "trace_id": hexid(&orphan)}))?;
     let orphans = rows.iter().filter(|r| cell(r, "orphan") == "true").count();
     out.push(CaseResult {
@@ -963,8 +945,6 @@ fn run_event_cases(conn: &Connection, spans: &[Span], logs: &[Log], orphan: [u8;
     });
     Ok(())
 }
-
-// ---------- validation and safety ----------
 
 fn base() -> J {
     ts(json!([mq("a", CALLS, json!([]), json!({"op": "rate", "window": "5m"}), json!({"op": "sum", "by": ["provider"]}))]), json!([]))
@@ -1134,8 +1114,6 @@ pub fn run_all(tools: &std::path::Path, work: &std::path::Path) -> Result<Vec<Ca
     let logs = fixtures::logs(&spans);
     fixtures::load_logs(&conn, &logs, work)?;
     let prom = Prom::start(tools, &work.join("prom"), &fixtures::openmetrics(&series))?;
-    // The running server reports its own version (the research parsed `go version -m`, which
-    // mislabels release binaries).
     let version = format!("Prometheus {}", prom.version);
     println!(
         "fixtures: {} series / {} samples, {} spans, {} logs; reference {}",
@@ -1154,7 +1132,6 @@ pub fn run_all(tools: &std::path::Path, work: &std::path::Path) -> Result<Vec<Ca
     let mut out = vec![];
     semantic(&mut out)?;
     run_validation(&conn, &mut out)?;
-    // Mutation check: each mutant breaks one rule; the suite must catch every one.
     let mut caught: Vec<(&str, &str, Vec<String>)> = vec![];
     for (name, what) in tqs::MUTANTS {
         *tqs::MUTANT.write().map_err(|_| anyhow!("mutant lock poisoned"))? = name.to_string();

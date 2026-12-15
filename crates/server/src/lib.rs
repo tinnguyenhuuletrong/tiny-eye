@@ -1,5 +1,5 @@
 //! tiny-eye HTTP server. Routes, auth scopes, response types and MCP tools are generated from
-//! `api/openapi.yaml` (see build.rs); this crate holds the handlers and the protocol decoders.
+//! `api/openapi.yaml` by build.rs.
 
 pub mod folder;
 pub mod grpc;
@@ -29,32 +29,25 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub node: Arc<Node>,
-    /// Loaded from the dashboards directory at start; replaced in place by `save_dashboard`.
     pub dashboards: Arc<std::sync::RwLock<Vec<Dashboard>>>,
-    /// token → scopes (`auth.tokens`).
     pub tokens: Arc<HashMap<String, Vec<Scope>>>,
-    /// OAuth 2.1 sign-in for remote MCP clients (`auth.oauth.accounts`); `None` = off.
+    /// Sign-in for remote MCP clients.
     pub oauth: Option<Arc<mcp_oauth::OAuth<mcp_oauth::Accounts>>>,
-    /// The config folder's git repository: saves are committed to it; `None` = no history.
+    /// Saves are committed to the config folder's git repository; `None` keeps no history.
     pub repo: Option<Arc<folder::Repo>>,
 }
 
-/// Who is calling, from the `Authorization` header.
 #[derive(Debug, PartialEq)]
 pub enum Caller {
-    /// No tokens and no OAuth accounts are configured: everything is allowed.
+    /// No tokens and no OAuth accounts are configured.
     AuthOff,
-    /// No token, or one this node does not know.
     Unknown,
-    /// A static token (`auth.tokens`) with its scopes.
     Token(Vec<Scope>),
-    /// An OAuth access token (an MCP sign-in) with its scopes.
     OAuth(Vec<Scope>),
 }
 
 impl Caller {
-    /// Whether the caller may use an operation needing `need`. `admin` grants every scope, but
-    /// an OAuth sign-in is for MCP and never ingests.
+    /// An OAuth sign-in is for MCP, so it never ingests, not even as `admin`.
     pub fn allows(&self, need: Scope) -> bool {
         match self {
             Caller::AuthOff => true,
@@ -65,7 +58,6 @@ impl Caller {
     }
 }
 
-/// The scopes OAuth can grant for MCP (`ingest` is not an MCP use).
 const OAUTH_SCOPES: [(&str, Scope); 2] = [("query", Scope::Query), ("admin", Scope::Admin)];
 
 impl AppState {
@@ -90,8 +82,7 @@ impl AppState {
         }
     }
 
-    /// The scopes an `Authorization` header grants: `None` when auth is off (everything is
-    /// allowed), `Some(empty)` for a missing or unknown token.
+    /// `None` when auth is off.
     pub fn scopes(&self, authorization: Option<&str>) -> Option<Vec<Scope>> {
         match self.caller(authorization) {
             Caller::AuthOff => None,
@@ -122,7 +113,6 @@ fn oauth(cfg: &Config) -> anyhow::Result<Option<Arc<mcp_oauth::OAuth<mcp_oauth::
             .collect(),
     )?
     .with_lockout(mcp_oauth::Lockout { failures: o.lockout_failures, duration: o.lockout.0 });
-    // The protected resource is the MCP endpoint, wherever openapi.yaml puts it.
     let mcp = api::OPERATIONS.iter().find(|op| op.id == "mcp_http").map(|op| op.path).unwrap_or("/mcp");
     let settings = mcp_oauth::Settings {
         issuer: cfg.server.public_url.clone(),
@@ -137,7 +127,6 @@ fn oauth(cfg: &Config) -> anyhow::Result<Option<Arc<mcp_oauth::OAuth<mcp_oauth::
     Ok(Some(mcp_oauth::OAuth::new(settings, accounts)?))
 }
 
-/// Shortest accepted bearer token.
 const MIN_TOKEN_LEN: usize = 16;
 
 fn load_tokens(cfg: &Config) -> anyhow::Result<HashMap<String, Vec<Scope>>> {
@@ -149,7 +138,7 @@ fn load_tokens_from(cfg: &Config, env: impl Fn(&str) -> Result<String, std::env:
     for t in &cfg.auth.tokens {
         let token = env(&t.token_env).map_err(|_| anyhow::anyhow!("auth token env {} is not set", t.token_env))?;
         // An empty value (`VAR=`, or an undefined `${VAR}` in a compose file) would make
-        // `Bearer ` with nothing after it a valid token (security #73).
+        // `Bearer ` with nothing after it a valid token.
         if token.trim().len() < MIN_TOKEN_LEN {
             anyhow::bail!("auth token env {} holds fewer than {MIN_TOKEN_LEN} characters", t.token_env);
         }
@@ -167,8 +156,7 @@ fn load_tokens_from(cfg: &Config, env: impl Fn(&str) -> Result<String, std::env:
     Ok(out)
 }
 
-/// The scope an incoming request needs, looked up in the generated operation table. HEAD is
-/// served by GET handlers, so it needs GET's scope; anything not in the spec fails closed.
+/// HEAD is served by GET handlers, so it needs GET's scope. Anything not in the spec fails closed.
 fn required_scope(method: &str, path: &str) -> Scope {
     let method = if method == "HEAD" { "GET" } else { method };
     let segs: Vec<&str> = path.trim_end_matches('/').split('/').collect();
@@ -180,16 +168,13 @@ fn required_scope(method: &str, path: &str) -> Scope {
         })
         .map(|op| op.scope)
         .or_else(|| mcp_oauth::is_endpoint(path).then_some(Scope::Public))
-        // Discovery documents are public; the ones this node does not serve are a plain 404.
+        // Discovery documents this node does not serve are a plain 404, not a 401.
         .or_else(|| path.starts_with("/.well-known/").then_some(Scope::Public))
-        // The web UI's static files are public (they hold no data); any other unknown route,
-        // including every unknown /api path, fails closed.
         .unwrap_or(if method == "GET" && web::is_ui_path(path) { Scope::Public } else { Scope::Admin })
 }
 
-/// Whether a browser `Origin` may call the node: loopback pages (local tools such as the MCP
-/// Inspector) and the node's own `server.public_url`. Other origins are refused, so a page on
-/// another site cannot reach the node through a DNS name rebound to it.
+/// Loopback pages (such as the MCP Inspector) and `server.public_url`. Others are refused, so a
+/// page on another site cannot reach the node through a DNS name rebound to it.
 pub fn origin_allowed(origin: &str, public_url: &str) -> bool {
     let origin = origin.trim_end_matches('/');
     if !public_url.is_empty() && origin.eq_ignore_ascii_case(public_url.trim_end_matches('/')) {
@@ -203,8 +188,8 @@ pub fn origin_allowed(origin: &str, public_url: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
-/// Runs MCP tool calls through this node's own router (the `/mcp` transport), with the
-/// caller's `Authorization`, so each call passes the same auth and validation as over HTTP.
+/// Runs `/mcp` tool calls through this node's own router, so each call passes the same auth and
+/// validation as over HTTP.
 pub struct Local {
     pub app: axum::Router,
     pub auth: Option<String>,
@@ -228,7 +213,7 @@ impl mcp::Backend for Local {
     }
 }
 
-/// The host part of a `Host` header or an origin's authority, lowercase, without the port.
+/// Lowercase, without the port.
 fn host_name(authority: &str) -> String {
     let h = match authority.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
@@ -239,39 +224,44 @@ fn host_name(authority: &str) -> String {
     h.to_ascii_lowercase()
 }
 
-/// Why a browser request must be refused before auth (security #69), if it must:
-/// - an `Origin` that is not loopback, `server.public_url`, or the page the node serves itself
-///   (same host and port as `Host`): a cross-site form or no-cors POST;
-/// - with auth off, a `Host` that is a DNS name other than `localhost` and the host of
-///   `server.public_url`: a page whose own name was rebound to this node. An IP address cannot
-///   be rebound, and with auth on a page has no token to send.
+/// The reason a browser request must be refused, before auth looks at it.
 fn browser_refusal(headers: &axum::http::HeaderMap, public_url: &str, auth_off: bool) -> Option<&'static str> {
     let get = |n: axum::http::header::HeaderName| headers.get(n).and_then(|v| v.to_str().ok());
     let host = get(axum::http::header::HOST);
-    if let Some(origin) = get(axum::http::header::ORIGIN) {
-        let own = host.is_some_and(|h| {
-            let o = origin.trim_end_matches('/');
-            o.strip_prefix("http://").or_else(|| o.strip_prefix("https://")).is_some_and(|a| a.eq_ignore_ascii_case(h))
-        });
-        if !own && !origin_allowed(origin, public_url) {
-            return Some("Origin not allowed\n");
-        }
+    if let Some(origin) = get(axum::http::header::ORIGIN)
+        && is_cross_site(origin, host, public_url)
+    {
+        return Some("Origin not allowed\n");
     }
-    if auth_off && let Some(h) = host {
-        let name = host_name(h);
-        let public = public_url.split_once("://").map(|(_, rest)| host_name(rest.split('/').next().unwrap_or_default()));
-        if name != "localhost" && name.parse::<std::net::IpAddr>().is_err() && public.as_deref() != Some(name.as_str()) {
-            return Some("auth is off, so only localhost, an IP address or server.public_url may be used as the Host\n");
-        }
+    // With auth on, a rebound page has no token to send.
+    if auth_off && host.is_some_and(|h| can_be_rebound(h, public_url)) {
+        return Some("auth is off, so only localhost, an IP address or server.public_url may be used as the Host\n");
     }
     None
 }
 
-/// Bearer-token auth (SPEC §11): each operation's `x-scope` must be granted; `admin` grants all.
+/// A cross-site form or no-cors POST. The page the node serves itself has the same authority as
+/// `Host`.
+fn is_cross_site(origin: &str, host: Option<&str>, public_url: &str) -> bool {
+    let own_page = host.is_some_and(|h| {
+        let o = origin.trim_end_matches('/');
+        o.strip_prefix("http://").or_else(|| o.strip_prefix("https://")).is_some_and(|a| a.eq_ignore_ascii_case(h))
+    });
+    !own_page && !origin_allowed(origin, public_url)
+}
+
+/// A page whose own DNS name was rebound to this node. An IP address cannot be rebound.
+fn can_be_rebound(host: &str, public_url: &str) -> bool {
+    let name = host_name(host);
+    let public = public_url.split_once("://").map(|(_, rest)| host_name(rest.split('/').next().unwrap_or_default()));
+    name != "localhost" && name.parse::<std::net::IpAddr>().is_err() && public.as_deref() != Some(name.as_str())
+}
+
+/// SPEC §11: each operation's `x-scope` must be granted.
 pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let need = required_scope(req.method().as_str(), req.uri().path());
-    // Public routes hold no data and some must answer any origin (OAuth discovery and token
-    // endpoints send CORS headers for browser-based MCP clients), so only the others are checked.
+    // Public routes hold no data, and OAuth discovery must answer browser-based MCP clients on any
+    // origin.
     let auth_off = st.tokens.is_empty() && st.oauth.is_none();
     if need != Scope::Public
         && let Some(why) = browser_refusal(req.headers(), &st.node.cfg.server.public_url, auth_off)
@@ -282,7 +272,7 @@ pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Respo
     let caller = st.caller(header);
     match &caller {
         _ if caller.allows(need) => next.run(req).await,
-        // With OAuth on, the challenge says where a client finds how to get a token (MCP spec).
+        // The MCP spec: the challenge says where a client learns how to get a token.
         Caller::Unknown => {
             let mut r = (StatusCode::UNAUTHORIZED, "missing or unknown bearer token\n").into_response();
             if let Some(v) = st.oauth.as_ref().and_then(|o| axum::http::HeaderValue::from_str(&o.challenge()).ok()) {
@@ -290,15 +280,14 @@ pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Respo
             }
             r
         }
-        // A known token without the scope: asking again with the same token will not help.
+        // 403, not 401: asking again with the same token will not help.
         _ => (StatusCode::FORBIDDEN, format!("this token lacks the {need:?} scope\n").to_lowercase()).into_response(),
     }
 }
 
-/// Largest request body (HTTP) or message (gRPC) a client may send.
+/// For HTTP bodies and gRPC messages.
 pub const BODY_LIMIT: usize = 64 << 20;
 
-/// The full HTTP app: generated routes + auth + body limit.
 pub fn app(state: AppState) -> axum::Router {
     let routes = match &state.oauth {
         Some(o) => api::router(state.clone()).merge(o.router()),
@@ -329,7 +318,6 @@ mod tests {
         assert_eq!(required_scope("POST", "/"), Scope::Admin);
     }
 
-    /// Security #73: a token variable that is set but empty made `Bearer ` (nothing after) a token.
     #[test]
     fn empty_or_short_tokens_refuse_to_start() {
         let mut cfg = Config::from_layers(None, &[]).expect("defaults");
