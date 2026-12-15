@@ -176,6 +176,18 @@ impl Drop for Lease {
     }
 }
 
+/// Arena bytes reserved by one ingest, given back on drop unless the batch took them over.
+struct Reserved<'a> {
+    hot: &'a std::sync::atomic::AtomicU64,
+    bytes: u64,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        self.hot.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 /// See [`Node::with_conn`].
 struct InterruptOnDrop(InterruptSlot);
 
@@ -430,10 +442,11 @@ impl Node {
         let bytes: u64 = batches.iter().map(|(_, b)| b.get_array_memory_size() as u64).sum();
         let nrows: u64 = batches.iter().map(|(_, b)| b.num_rows() as u64).sum();
         // Reserve the bytes in the same step as the check, so requests in flight together cannot
-        // all pass one stale reading (security #74). A failure before the rows are stored gives
-        // the bytes back.
+        // all pass one stale reading (security #74). Until the rows are counted in the open batch,
+        // the reservation is given back on any way out: an error, or a cancelled request (a client
+        // that disconnects, a gRPC deadline) dropping this future.
+        let mut reserved = Reserved { hot: &self.hot_bytes, bytes };
         if self.hot_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes > self.cfg.ingest.arena_limit.0 {
-            self.hot_bytes.fetch_sub(bytes, Ordering::Relaxed);
             self.metrics.rejected_overload.fetch_add(nrows, Ordering::Relaxed);
             return Err(IngestError::Overloaded);
         }
@@ -461,13 +474,11 @@ impl Node {
             .map_err(IngestError::Internal)
         }
         .await;
-        if let Err(e) = stored {
-            self.hot_bytes.fetch_sub(bytes, Ordering::Relaxed);
-            return Err(e);
-        }
+        stored?;
         {
             let mut open = self.open.lock().map_err(|_| IngestError::Internal(anyhow!("open lock poisoned")))?;
             open.bytes += bytes;
+            reserved.bytes = 0; // counted in the open batch now: a flush frees it
             open.rows += nrows;
             open.series_seen.extend(new_series);
         }

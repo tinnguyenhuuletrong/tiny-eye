@@ -29,7 +29,16 @@ const NO_RECORDED_VALUE: u32 = 1;
 const SECRET_KEYS: &[&str] = &["authorization", "cookie", "password", "passwd", "token", "api_key", "apikey", "secret"];
 
 fn is_secret(key: &str) -> bool {
-    let k = key.to_ascii_lowercase().replace('-', "_");
+    // `accessToken` → `access_token`, `X-Api-Key` → `x_api_key`: one separator for every style.
+    let mut k = String::with_capacity(key.len() + 4);
+    let mut prev_lower = false;
+    for c in key.chars() {
+        if c.is_ascii_uppercase() && prev_lower {
+            k.push('_');
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        k.push(if c == '-' { '_' } else { c.to_ascii_lowercase() });
+    }
     SECRET_KEYS.iter().any(|s| k == *s || k.ends_with(&format!(".{s}")) || k.ends_with(&format!("_{s}")))
 }
 
@@ -56,6 +65,22 @@ fn scrub(v: &any_value::Value) -> any_value::Value {
         }
         other => other.clone(),
     }
+}
+
+/// Runs ingest decoding (decompress, parse, build rows: many times a body's size in memory and
+/// CPU) off the async workers, at most one per CPU at a time (security #74). The permit moves
+/// into the blocking task, so a client that disconnects does not free it while the work runs.
+/// `Err`: the task could not run (an internal error, not the client's).
+pub async fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    static DECODES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| {
+        std::sync::Arc::new(tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())))
+    });
+    let permit = DECODES.clone().acquire_owned().await?;
+    Ok(tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f()
+    })
+    .await?)
 }
 
 /// Largest decompressed request body: no more than a client may send uncompressed (security #74).
@@ -550,10 +575,22 @@ mod tests {
     /// Security #77: header-style keys use `-`, and secrets can sit inside nested values.
     #[test]
     fn redaction_covers_header_keys_and_nested_values() {
-        for k in ["http.request.header.x-api-key", "http.request.header.x-auth-token", "X-Api-Key", "db.password", "client_secret"] {
+        for k in [
+            "http.request.header.x-api-key",
+            "http.request.header.x-auth-token",
+            "X-Api-Key",
+            "db.password",
+            "client_secret",
+            "accessToken",
+            "clientSecret",
+            "serviceApiKey",
+            "APIKey",
+        ] {
             assert_eq!(redact(k, "s3cr3t".into()), "<redacted>", "{k}");
         }
-        assert_eq!(redact("http.request.header.x-request-id", "abc".into()), "abc");
+        for k in ["http.request.header.x-request-id", "tokenizer", "secretary.name", "userAgent"] {
+            assert_eq!(redact(k, "abc".into()), "abc", "{k}");
+        }
         let kv = |k: &str, v: any_value::Value| KeyValue { key: k.into(), value: Some(AnyValue { value: Some(v) }), ..Default::default() };
         let nested = kv(
             "http.request.headers",

@@ -42,6 +42,9 @@ async fn a_page_on_another_site_cannot_use_the_api() {
     assert_eq!(cross.status(), StatusCode::FORBIDDEN, "cross-site POST to ingest is refused");
     let same = send(&app, "POST", "/api/v1/query", &[("host", "10.0.0.5:7070"), ("origin", "http://10.0.0.5:7070")]).await;
     assert_ne!(same.status(), StatusCode::FORBIDDEN, "the UI served from the node's own address may call it");
+    // Public routes answer any origin (OAuth discovery and token endpoints serve browser clients).
+    let public = send(&app, "GET", "/healthz", &[("host", "evil.example"), ("origin", "https://client.example")]).await;
+    assert_eq!(public.status(), StatusCode::OK);
     // The UI cannot be framed by another site (clickjacking).
     let ui = send(&app, "GET", "/", &[("host", "127.0.0.1:7070")]).await;
     assert_eq!(ui.headers().get("x-frame-options").map(|v| v.to_str().unwrap()), Some("DENY"));

@@ -241,53 +241,52 @@ fn hdr(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     h.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// Decoding a body (decompress, parse, build rows) can take many times its size in memory and
-/// CPU, so it runs off the async workers and at most one per CPU at a time (security #74).
-async fn decode(f: impl FnOnce() -> anyhow::Result<Rows> + Send + 'static) -> anyhow::Result<Rows> {
-    static DECODES: std::sync::LazyLock<tokio::sync::Semaphore> =
-        std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())));
-    let _permit = DECODES.acquire().await?;
-    tokio::task::spawn_blocking(f).await?
+/// Ingest rows decoded by [`receivers::bounded`]: a bad body is the client's error (400), a task
+/// that could not run is ours (500).
+async fn decode_and_admit(st: &AppState, f: impl FnOnce() -> anyhow::Result<Rows> + Send + 'static, ok: StatusCode) -> Response {
+    match receivers::bounded(f).await {
+        Ok(rows) => admit(st, rows, ok).await,
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}\n")).into_response(),
+    }
 }
 
-/// The `Content-Encoding` and `Content-Type` of a request, owned for [`decode`].
+/// The `Content-Encoding` and `Content-Type` of a request, owned for [`receivers::bounded`].
 fn encodings(h: &HeaderMap) -> (Option<String>, Option<String>) {
     (hdr(h, header::CONTENT_ENCODING).map(String::from), hdr(h, header::CONTENT_TYPE).map(String::from))
 }
 
 pub async fn prom_remote_write(State(st): State<AppState>, body: Bytes) -> Response {
     let (t, r) = (st.node.cfg.node.tenant.clone(), st.node.cfg.node.region.clone());
-    admit(&st, decode(move || receivers::prom_remote_write(&body, &t, &r)).await, StatusCode::NO_CONTENT).await
+    decode_and_admit(&st, move || receivers::prom_remote_write(&body, &t, &r), StatusCode::NO_CONTENT).await
 }
 
 pub async fn otlp_metrics(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let (t, r) = (st.node.cfg.node.tenant.clone(), st.node.cfg.node.region.clone());
     let (enc, ct) = encodings(&headers);
-    let rows = decode(move || {
+    let rows = move || {
         let (rows, skipped) = receivers::otlp_metrics(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?, &t, &r)?;
         if skipped > 0 {
             tracing::debug!(skipped, "OTLP points skipped (delta temporality / exponential histogram)");
         }
         Ok(rows)
-    });
-    admit(&st, rows.await, StatusCode::OK).await
+    };
+    decode_and_admit(&st, rows, StatusCode::OK).await
 }
 
 pub async fn otlp_traces(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let (enc, ct) = encodings(&headers);
-    let rows = decode(move || receivers::otlp_traces(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?));
-    admit(&st, rows.await, StatusCode::OK).await
+    decode_and_admit(&st, move || receivers::otlp_traces(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?), StatusCode::OK)
+        .await
 }
 
 pub async fn otlp_logs(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let (enc, ct) = encodings(&headers);
-    let rows = decode(move || receivers::otlp_logs(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?));
-    admit(&st, rows.await, StatusCode::OK).await
+    decode_and_admit(&st, move || receivers::otlp_logs(ct.as_deref(), &receivers::decompress(enc.as_deref(), &body)?), StatusCode::OK).await
 }
 
 pub async fn loki_push(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let (enc, _) = encodings(&headers);
-    admit(&st, decode(move || receivers::loki_push(&receivers::decompress(enc.as_deref(), &body)?)).await, StatusCode::NO_CONTENT).await
+    decode_and_admit(&st, move || receivers::loki_push(&receivers::decompress(enc.as_deref(), &body)?), StatusCode::NO_CONTENT).await
 }
 
 /// MCP over streamable HTTP (SPEC §10): one JSON-RPC message in, one JSON response out (`202`

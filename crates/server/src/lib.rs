@@ -269,13 +269,17 @@ fn browser_refusal(headers: &axum::http::HeaderMap, public_url: &str, auth_off: 
 
 /// Bearer-token auth (SPEC §11): each operation's `x-scope` must be granted; `admin` grants all.
 pub async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    let need = required_scope(req.method().as_str(), req.uri().path());
+    // Public routes hold no data and some must answer any origin (OAuth discovery and token
+    // endpoints send CORS headers for browser-based MCP clients), so only the others are checked.
     let auth_off = st.tokens.is_empty() && st.oauth.is_none();
-    if let Some(why) = browser_refusal(req.headers(), &st.node.cfg.server.public_url, auth_off) {
+    if need != Scope::Public
+        && let Some(why) = browser_refusal(req.headers(), &st.node.cfg.server.public_url, auth_off)
+    {
         return (StatusCode::FORBIDDEN, why).into_response();
     }
     let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|h| h.to_str().ok());
     let caller = st.caller(header);
-    let need = required_scope(req.method().as_str(), req.uri().path());
     match &caller {
         _ if caller.allows(need) => next.run(req).await,
         // With OAuth on, the challenge says where a client finds how to get a token (MCP spec).

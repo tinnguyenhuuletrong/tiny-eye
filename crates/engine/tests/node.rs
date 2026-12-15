@@ -138,6 +138,34 @@ async fn arena_limit_holds_under_concurrent_ingest() {
     assert!(node.hot_bytes() <= limit, "{accepted} of 16 accepted: {} buffered bytes over the {limit} limit", node.hot_bytes());
 }
 
+/// Security #74 (review): a request dropped mid-way (client gone, gRPC deadline) after it
+/// reserved arena bytes must give them back, or the arena fills up for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_ingest_gives_its_arena_bytes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = now_ms();
+    let node = Node::open(config(dir.path(), &[])).await.unwrap();
+    for i in 0..200u64 {
+        let n = node.clone();
+        let t = tokio::spawn(async move { n.ingest(counter_rows(20, 20, now)).await });
+        tokio::time::sleep(std::time::Duration::from_micros(i * 20)).await;
+        t.abort();
+        let _ = t.await;
+    }
+    // Flushed and committed rows leave RAM after hot_grace (1ms here) at a checkpoint; only a
+    // leaked reservation stays. Polled, so a loaded machine has time.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        node.flush_now().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        node.checkpoint().await.unwrap();
+        if node.hot_bytes() == 0 || std::time::Instant::now() > deadline {
+            break;
+        }
+    }
+    assert_eq!(node.hot_bytes(), 0, "bytes still reserved after every batch was flushed and released");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn spans_and_logs_round_trip_through_the_lake() {
     let dir = tempfile::tempdir().unwrap();

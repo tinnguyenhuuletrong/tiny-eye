@@ -106,7 +106,7 @@ Dashboard ids double as file names; they must match `^[a-z0-9][a-z0-9_-]{0,63}$`
 | :--- | :--- | :--- |
 | Request body | 64 MB (larger bodies get `413`) | HTTP layer |
 | Decompressed body | 64 MB, the same as the request body (gzip and snappy; snappy's declared length is checked before allocating) | ingest receivers |
-| Parallel ingest decodes | one per CPU; decoding runs off the request threads | ingest receivers |
+| Parallel ingest decodes | one per CPU, HTTP and gRPC; decoding runs off the request threads, and a client that disconnects does not free its slot until the work ends | ingest receivers |
 | Regex length | 256 characters | TQS validator |
 | Points per series | 11,000 | TQS validator |
 | Queries per document | 10 | TQS validator |
@@ -134,7 +134,7 @@ So `http.authorization`, `db_password`, `Cookie`, `set-cookie` and `http.request
 
 `POST /mcp` and the stdio bridge `tiny-eye mcp` run each tool call as the operation's HTTP request with the caller's token, so an agent gets exactly the API's validation and the token's scope. `tools/list` shows only the tools the token may use. Every tool needs `query` except `save_panel` (`admin`); give agents `query` unless they should save panels.
 
-Browser requests are checked on **every** route, before auth (`403`), so a web page in your browser cannot drive a node on your machine:
+Browser requests are checked on every route that needs a scope, before auth (`403`), so a web page in your browser cannot drive a node on your machine. Public routes hold no data and are not checked: `/healthz`, `/metrics`, `/openapi.yaml`, the web UI's static files, and the OAuth endpoints (discovery, registration and token answer any origin so browser-based MCP clients can sign in).
 
 - an `Origin` header must be a loopback origin, `server.public_url`, or the node's own address (same host and port as `Host`, which is what the web UI sends). This stops cross-site form and `no-cors` posts, for example to the ingest routes.
 - with auth off, the `Host` header must be `localhost`, an IP address or the host of `server.public_url`. A page whose own DNS name was rebound to `127.0.0.1` sends that name as `Host`, so it is refused (DNS rebinding). With auth on, such a page has no token to send. If you reach a node with auth off by another DNS name, set `server.public_url` to it, or turn auth on.
