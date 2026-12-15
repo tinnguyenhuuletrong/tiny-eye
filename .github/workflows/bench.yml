@@ -57,7 +57,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
-        with: { name: bench-reports, path: ${{ runner.temp }}/reports }
+        with:
+          name: bench-reports
+          path: ${{ runner.temp }}/reports
       - name: Open and merge a pull request with the reports
         env:
           GH_TOKEN: ${{ github.token }}
