@@ -1,14 +1,7 @@
-//! Wired end-to-end test (SPEC §15.3, without the Margince stack): the same samples are sent
-//! with Prometheus remote-write to a real Prometheus 3.16 and to the tiny-eye binary's HTTP
-//! API, then every panel is compared point by point — Prometheus with the panel's PromQL,
-//! tiny-eye with the TQS translation (SPEC §8.13).
-//!
-//! The data deliberately ends up in every storage state at once: compacted L1 files, L0 files,
-//! a flushed-but-uncommitted envelope (rows still in the hot tail) and rows only in RAM.
-//! Planted edge cases: counter reset, a series starting late, a series that stops with a
-//! staleness marker, 3 % missing scrapes, 0–2 s jitter, a histogram, label values for
-//! `label_replace`, and selections that match nothing (`or vector(0)`, `absent`).
-//!
+//! End-to-end (SPEC §15.3): the same remote-write samples go to a real Prometheus and to
+//! tiny-eye, and every panel is compared point by point, PromQL against TQS (SPEC §8.13).
+//! The data sits in every storage state at once, from compacted files to rows only in RAM, with
+//! planted edge cases (resets, late starts, staleness, missing scrapes, jitter).
 //! Run with `make e2e` (needs `make tools`). Writes docs/deep-dive/evidence/e2e.md.
 
 #![allow(clippy::unwrap_used)]
@@ -27,9 +20,10 @@ const SPAN: i64 = 60 * 60_000;
 const STEP: i64 = 30_000;
 const REL_TOL: f64 = 1e-9;
 const PROM_PORT: u16 = 19092;
+const PROMETHEUS_STALE_NAN: u64 = 0x7ff0_0000_0000_0002;
 
 struct Series {
-    labels: BTreeMap<String, String>, // includes __name__
+    labels: BTreeMap<String, String>,
     samples: Vec<(i64, f64)>,
 }
 
@@ -52,21 +46,22 @@ fn scrapes(rng: &mut StdRng, from: i64, to: i64) -> Vec<i64> {
 fn fixtures(start: i64, end: i64) -> Vec<Series> {
     let mut rng = StdRng::seed_from_u64(20261121);
     let mut out = vec![];
-    // Request counters.
     for ns in ["ns-a", "ns-b"] {
         for svc in ["api", "web"] {
             for route in ["/login", "/home", "/search", "/checkout"] {
                 for code in ["200", "500"] {
                     let per_s: f64 = if code == "500" { rng.random_range(0.0..0.3) } else { rng.random_range(0.5..5.0) };
-                    let from = if route == "/checkout" && svc == "web" { start + SPAN / 3 } else { start }; // starts late
+                    let starts_late = route == "/checkout" && svc == "web";
+                    let from = if starts_late { start + SPAN / 3 } else { start };
+                    let counter_resets = ns == "ns-a" && svc == "api" && route == "/search" && code == "200";
                     let mut v = 0.0;
                     let mut samples = vec![];
                     let reset_at = start + SPAN / 2;
                     let mut reset_done = false;
                     for t in scrapes(&mut rng, from, end) {
                         v += per_s * 15.0 * rng.random_range(0.5..1.5);
-                        if ns == "ns-a" && svc == "api" && route == "/search" && code == "200" && t >= reset_at && !reset_done {
-                            v = rng.random_range(0.0..5.0); // counter reset
+                        if counter_resets && t >= reset_at && !reset_done {
+                            v = rng.random_range(0.0..5.0);
                             reset_done = true;
                         }
                         samples.push((t, v.floor()));
@@ -83,7 +78,6 @@ fn fixtures(start: i64, end: i64) -> Vec<Series> {
                     });
                 }
             }
-            // Latency histogram (classic buckets, cumulative counters).
             let bounds = ["0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "+Inf"];
             let mut counts = vec![0.0f64; bounds.len()];
             let (mut sum, mut count) = (0.0, 0.0);
@@ -118,7 +112,7 @@ fn fixtures(start: i64, end: i64) -> Vec<Series> {
                 samples: cnts,
             });
         }
-        // Queue gauges per workspace; "stopping" ends at 2/3 of the range with a staleness marker.
+        // "stopping" ends at 2/3 of the range with a staleness marker.
         for queue in ["emails", "imports", "stopping"] {
             for ws in ["w1", "w2", "w3"] {
                 let to = if queue == "stopping" { start + 2 * SPAN / 3 } else { end };
@@ -132,7 +126,7 @@ fn fixtures(start: i64, end: i64) -> Vec<Series> {
                     .collect();
                 if queue == "stopping" {
                     let last = samples.last().map(|s| s.0).unwrap_or(to);
-                    samples.push((last + SCRAPE, f64::from_bits(0x7ff0_0000_0000_0002)));
+                    samples.push((last + SCRAPE, f64::from_bits(PROMETHEUS_STALE_NAN)));
                 }
                 out.push(Series {
                     labels: ls(&[("__name__", "queue_depth"), ("namespace", ns), ("queue", queue), ("workspace", ws)]),
@@ -140,7 +134,7 @@ fn fixtures(start: i64, end: i64) -> Vec<Series> {
                 });
             }
         }
-        // CPU counters with pod names for label_replace.
+        // Pod names for label_replace.
         for pod in ["api-7d9f-a", "api-7d9f-b", "worker-55c-x", "db-0"] {
             let per_s: f64 = rng.random_range(0.05..0.9);
             let mut v = 0.0;

@@ -1,9 +1,5 @@
-//! TQS 3 — the dashboard / query schema (SPEC §8). Seeded from the research code.
-//! A query is JSON that is validated, then
-//! compiled to DuckDB SQL with every user value bound as a parameter.
-//!
-//! The model is deliberately closed (`deny_unknown_fields`): an agent that invents a
-//! field gets a validation error naming it, not a silently ignored option.
+//! TQS 3 (SPEC §8): JSON queries, validated, then compiled to DuckDB SQL with every user value
+//! bound. The model is closed (`deny_unknown_fields`): an invented field is an error, not ignored.
 
 pub mod compile;
 pub mod formula;
@@ -17,18 +13,14 @@ pub const VERSION: &str = "3";
 pub const MAX_QUERIES: usize = 10;
 pub const MAX_POINTS: i64 = 11_000;
 pub const MAX_REGEX_LEN: usize = 256;
-/// Most items in any list of a document (formulas, vars, conditions, matchers, derives,
-/// group labels). Validation and compilation run on the request path, so their work must be
-/// bounded before it starts (security #70).
+/// Validation runs on the request path, so its work must be bounded before it starts.
 pub const MAX_LIST: usize = 64;
 pub const LOOKBACK_MS: i64 = 300_000;
-/// Bound of every time point (epoch ms, 9999-12-31) and duration: sums and differences of a few
-/// of them, as the compiler forms (`from - offset - window`), can never overflow an i64.
+/// 9999-12-31 in epoch ms, the bound of every time and duration, so the sums the compiler forms
+/// (`from - offset - window`) never overflow an i64.
 pub const MAX_MS: i64 = 253_402_300_799_999;
 
-/// Mutation switch for the conformance suite only (`--features mutants`): each named mutant
-/// breaks one semantic rule on purpose, to prove the suite turns red when that rule is wrong.
-/// Without the feature `mutant()` is a constant `false` and the branches compile away.
+/// Conformance suite only: each mutant breaks one rule, to prove the suite catches it.
 #[cfg(feature = "mutants")]
 pub static MUTANT: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 
@@ -86,10 +78,7 @@ pub struct Tqs {
     pub trace_id: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
-    /// Dashboard variables. A string value `"$name"` anywhere a value is accepted is
-    /// replaced by `vars.name` and bound as a parameter. Built-ins: `$__range`
-    /// (to − from) and `$__interval` (step), usable as windows. `"$$text"` is the literal
-    /// `"$text"` (see [`resolve_var`]).
+    /// A value `"$name"` is replaced by `vars.name` and bound as a parameter; see [`resolve_var`].
     #[serde(default)]
     pub vars: std::collections::BTreeMap<String, String>,
 }
@@ -97,9 +86,8 @@ pub struct Tqs {
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// One value per series per step.
     Timeseries,
-    /// One value per series at `time.to` (an instant query).
+    /// An instant query: one value per series at `time.to`.
     Table,
     TraceSearch,
     Trace,
@@ -140,7 +128,6 @@ pub struct NamedQuery {
     pub spans: Option<Vec<Cond>>,
     #[serde(default)]
     pub logs: Option<Vec<Cond>>,
-    /// Label matchers for `metric` (PromQL `=`, `!=`, `=~`, `!~`).
     #[serde(default, rename = "match")]
     pub matchers: Vec<Matcher>,
     #[serde(default, rename = "fn")]
@@ -155,13 +142,12 @@ pub struct NamedQuery {
     pub having: Option<Having>,
     #[serde(default)]
     pub fill: Fill,
-    /// Label rewrite before aggregation (PromQL `label_replace`), applied in order.
+    /// PromQL `label_replace`, before aggregation, in order.
     #[serde(default)]
     pub derive: Vec<Derive>,
-    /// Second aggregation over the first one's groups (PromQL `sum by (a) (max by (a, b) (...))`).
+    /// Aggregates the first one's groups: PromQL `sum by (a) (max by (a, b) (...))`.
     #[serde(default)]
     pub then: Option<Agg>,
-    /// Computed but not returned (e.g. only used by `top.query`).
     #[serde(default)]
     pub hidden: bool,
 }
@@ -291,9 +277,8 @@ pub enum Fill {
 pub struct Formula {
     pub name: String,
     pub expr: String,
-    /// `inner` (default): a point exists where every vector operand has one.
-    /// `outer`: the union of the operands' points; a missing operand is NULL, so the
-    /// expression decides (`coalesce(a, b * 0)` is PromQL `a or b * 0`).
+    /// `inner` (default) keeps points where every operand has one. `outer` keeps the union with a
+    /// missing operand as NULL, so `coalesce(a, b * 0)` is PromQL `a or b * 0`.
     #[serde(default)]
     pub join: Option<String>,
 }
@@ -302,8 +287,7 @@ pub struct Formula {
 #[serde(deny_unknown_fields)]
 pub struct Top {
     pub n: u32,
-    /// Rank by another (usually hidden) query's value at each step and keep only those
-    /// keys in every output (PromQL `x and on(k) topk(n, y)`).
+    /// PromQL `x and on(k) topk(n, y)`: every output keeps only the top keys of this query.
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default = "Top::default_rank")]
@@ -324,13 +308,11 @@ impl Top {
 #[derive(Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
-    /// trace_search: at least one span of the trace matches all of these.
+    /// At least one span of the trace matches all of these.
     #[serde(default)]
     pub spans: Vec<Cond>,
-    /// trace_search: conditions on the trace as a whole (`duration_ms`, `has_error`, `root.*`).
     #[serde(default)]
     pub trace: Vec<Cond>,
-    /// log_search / log_patterns.
     #[serde(default)]
     pub logs: Vec<Cond>,
     #[serde(default)]
@@ -344,7 +326,6 @@ pub struct Problem {
     pub message: String,
 }
 
-/// Times resolved against a caller-supplied `now` so tests are deterministic.
 #[derive(Debug, Clone, Copy)]
 pub struct Resolved {
     pub from_ms: i64,
@@ -352,9 +333,8 @@ pub struct Resolved {
     pub step_ms: i64,
 }
 
-/// Default step: the smallest round step giving at most ~300 points. Round steps line up with
-/// each other (15 s, 2 min, 5 min, 1 h are all multiples of 15 s), so a dashboard read at any
-/// range can use points materialized at a finer resolution.
+/// The smallest round step giving at most ~300 points. Round steps are multiples of each other,
+/// so a dashboard at any range can use points materialized at a finer step.
 pub fn default_step_ms(range_ms: i64) -> i64 {
     const STEPS: [i64; 21] = [
         1_000,
@@ -418,7 +398,6 @@ static TRACE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{32}$"
 
 pub const SPAN_FIELDS: &[&str] = &["service_name", "span_name", "span_kind", "status_code", "duration_ms", "region", "trace_id"];
 pub const LOG_FIELDS: &[&str] = &["service_name", "severity_number", "severity_text", "body", "pattern_hash", "trace_id", "region"];
-/// Columns a spans / logs query may group by (besides `attr.*` / `resource.*`).
 pub const SPAN_GROUP_FIELDS: &[&str] = &["service_name", "span_name", "span_kind", "status_code", "region"];
 pub const LOG_GROUP_FIELDS: &[&str] = &["service_name", "severity_number", "severity_text", "pattern_hash", "region"];
 pub const TRACE_FIELDS: &[&str] = &["duration_ms", "has_error", "span_count", "root.service_name", "root.span_name", "service"];
@@ -439,12 +418,10 @@ pub fn parse_duration_ms(s: &str) -> Option<i64> {
     n.checked_mul(mult).filter(|ms| n > 0 && *ms <= MAX_MS)
 }
 
-/// `${name}` / `$name` group references are refused in derive replacements (only `$1`..`$9`).
 static NAMED_GROUP_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$(\{|[a-zA-Z_])").expect("static regex"));
 static VAR_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_]{0,31}$").expect("static regex"));
 
-/// `"$name"` → the variable's value; `"$$text"` → the literal `"$text"`; anything else
-/// unchanged. Built-ins resolve to durations. `None`: an undefined variable.
+/// `"$$text"` is the literal `"$text"`. `None`: an undefined variable.
 pub fn resolve_var(v: &str, vars: &std::collections::BTreeMap<String, String>, r: &Resolved) -> Option<String> {
     match v.strip_prefix('$') {
         None => Some(v.to_string()),
@@ -455,8 +432,7 @@ pub fn resolve_var(v: &str, vars: &std::collections::BTreeMap<String, String>, r
     }
 }
 
-/// A condition with a string `"$name"` value resolved (see [`resolve_var`]); `None`: an
-/// undefined variable. Applies to spans/logs conditions, not to `search.trace`.
+/// Not for `search.trace` conditions. `None`: an undefined variable.
 pub fn resolve_cond(c: &Cond, vars: &std::collections::BTreeMap<String, String>, r: &Resolved) -> Option<Cond> {
     match c.value.as_str() {
         Some(v) => Some(Cond { value: serde_json::Value::String(resolve_var(v, vars, r)?), ..c.clone() }),
@@ -474,8 +450,6 @@ fn resolve_point(p: &TimePoint, now_ms: i64) -> Option<i64> {
 }
 
 impl Tqs {
-    /// A malformed document is one `schema` problem at the path of the bad value
-    /// (`queries[0].fn.op`), or at `$` when the text is not JSON or the root itself is wrong.
     pub fn parse(json: &str) -> Result<Tqs, Problem> {
         let schema = |path: String, e: serde_json::Error| Problem { code: "schema", path, message: e.to_string() };
         let mut de = serde_json::Deserializer::from_str(json);
@@ -483,7 +457,7 @@ impl Tqs {
             let path = e.path().to_string();
             schema(if path == "." { "$".into() } else { path }, e.into_inner())
         })?;
-        de.end().map_err(|e| schema("$".into(), e))?; // trailing characters
+        de.end().map_err(|e| schema("$".into(), e))?;
         Ok(doc)
     }
 
@@ -594,7 +568,6 @@ impl Tqs {
         if p.is_empty() { Ok(resolved) } else { Err(p) }
     }
 
-    /// A `too_many` problem for each list longer than its limit.
     fn oversized_lists(&self) -> Vec<Problem> {
         if self.queries.len() > MAX_QUERIES {
             return vec![Problem { code: "queries", path: "queries".into(), message: format!("1..={MAX_QUERIES} queries required") }];
@@ -679,7 +652,6 @@ impl Tqs {
                     }
                     match m.op.as_str() {
                         "=" | "!=" => {}
-                        // A `$var` regex is checked as the value it resolves to.
                         "=~" | "!~" => {
                             validate_regex(&resolve_var(&m.value, &self.vars, r).unwrap_or_default(), &format!("{mp}.value"), push)
                         }
@@ -715,7 +687,7 @@ impl Tqs {
                                 .into(),
                         );
                     }
-                    if let Some(l) = duplicate(t.by.iter().flatten()) {
+                    if let Some(l) = first_duplicate(t.by.iter().flatten()) {
                         push("label", format!("{path}.then.by"), format!("{l:?} is listed twice"));
                     }
                     let first: Vec<String> = q.agg.as_ref().and_then(|a| a.by.clone()).unwrap_or_default();
@@ -774,7 +746,7 @@ impl Tqs {
                 if q.metric.is_some() && a.op.is_none() {
                     push("agg", format!("{path}.agg.op"), "agg.op is required for metrics".into());
                 }
-                if let Some(l) = duplicate(a.by.iter().flatten()).or_else(|| duplicate(a.without.iter().flatten())) {
+                if let Some(l) = first_duplicate(a.by.iter().flatten()).or_else(|| first_duplicate(a.without.iter().flatten())) {
                     push("label", format!("{path}.agg"), format!("{l:?} is listed twice"));
                 }
                 for l in a.by.iter().chain(a.without.iter()).flatten() {
@@ -801,7 +773,7 @@ impl Tqs {
             }
         }
         let mut known: Vec<String> = self.queries.iter().map(|q| q.name.clone()).collect();
-        known.push("time".into()); // evaluation time in seconds (PromQL time())
+        known.push("time".into()); // PromQL time(): evaluation time in seconds
         for (i, f) in self.formulas.iter().enumerate() {
             let path = format!("formulas[{i}]");
             if f.join.as_deref().is_some_and(|j| j != "inner" && j != "outer") {
@@ -845,8 +817,7 @@ impl Tqs {
     }
 }
 
-/// The first value that occurs twice.
-fn duplicate<'a>(it: impl Iterator<Item = &'a String>) -> Option<&'a String> {
+fn first_duplicate<'a>(it: impl Iterator<Item = &'a String>) -> Option<&'a String> {
     let mut seen = HashSet::new();
     it.into_iter().find(|l| !seen.insert(*l))
 }
@@ -859,8 +830,6 @@ fn validate_regex(r: &str, path: &str, push: &mut impl FnMut(&'static str, Strin
     }
 }
 
-/// A spans/logs condition, checked as the value its `$var` resolves to (a regex variable is
-/// checked as the regex it holds).
 fn validate_var_cond(
     c: &Cond,
     fields: &[&str],
@@ -876,9 +845,8 @@ fn validate_var_cond(
 }
 
 fn validate_cond(c: &Cond, fields: &[&str], path: &str, push: &mut impl FnMut(&'static str, String, String)) {
-    // attr.* / resource.* exist on spans and logs, not on whole-trace conditions.
-    let attr = ATTR_FIELD.is_match(&c.field) && fields != TRACE_FIELDS;
-    if !(fields.contains(&c.field.as_str()) || attr) {
+    let attr_on_spans_or_logs = ATTR_FIELD.is_match(&c.field) && fields != TRACE_FIELDS;
+    if !(fields.contains(&c.field.as_str()) || attr_on_spans_or_logs) {
         push("field", format!("{path}.field"), format!("{:?} is not a field of this signal", c.field));
         return;
     }
@@ -890,7 +858,7 @@ fn validate_cond(c: &Cond, fields: &[&str], path: &str, push: &mut impl FnMut(&'
         ("contains", serde_json::Value::String(_)) if !numeric => {}
         ("in", serde_json::Value::Array(a))
             if !a.is_empty() && a.len() <= 100 && a.iter().all(|v| if numeric { v.is_number() } else { v.is_string() }) => {}
-        ("exists", serde_json::Value::Bool(_)) if attr => {}
+        ("exists", serde_json::Value::Bool(_)) if attr_on_spans_or_logs => {}
         (op, v) => push(
             "cond",
             path.into(),
@@ -1111,8 +1079,7 @@ mod tests {
         assert_eq!(materialize_blocker(&per_step), None);
     }
 
-    /// Security #68: each `/` used to paste its divisor's SQL twice, so a right-nested
-    /// division doubled the SQL text per level (one small query could ask for GBs).
+    /// A divisor's SQL must appear once, or nested divisions double the SQL per level.
     #[test]
     fn nested_division_sql_grows_linearly() {
         let expr = (0..20).fold("a".to_string(), |e, _| format!("a/({e})"));
@@ -1120,8 +1087,7 @@ mod tests {
         assert!(sql.len() < 10_000, "20 nested divisions made {} bytes of SQL", sql.len());
     }
 
-    /// Security #70: a long chain f0='f1', f1='f2', ... used to recurse once per formula and
-    /// overflow the stack; long lists used to cost unbounded validation work.
+    /// Long lists and long formula chains are refused before they cost work or stack.
     #[test]
     fn list_lengths_are_bounded() {
         let base = || {
@@ -1149,8 +1115,7 @@ mod tests {
         assert_eq!(codes(search), vec!["too_many"]);
     }
 
-    /// Review of #70: each formula's shape walk re-walked and re-parsed every formula it reached,
-    /// so 64 formulas that each use all earlier ones cost cubic work per request.
+    /// 64 formulas that each use all earlier ones must not cost cubic work.
     #[test]
     fn formula_shapes_are_worked_out_once() {
         let mut d = serde_json::json!({"tqs": "3", "id": "x", "kind": "timeseries", "time": {"from": "-1h"},

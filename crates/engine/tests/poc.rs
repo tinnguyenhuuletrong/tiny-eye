@@ -1,12 +1,9 @@
-//! Proof of concept on this machine: every storage assumption the engine builds on, as a
-//! test that keeps running. Local-disk DuckLake (DuckDB-file catalog), so no services needed.
-//!
-//! P1 generated schema → Rust Parquet writer → `ducklake_add_data_files` (MAP, BLOB, TIMESTAMP_NS)
-//! P2 hot tail: in-memory table + watermark view; counted once before flush, after commit, after drop
-//! P3 compaction swap: `DELETE … WHERE filename IN` + add L1 in one transaction, rows unchanged
-//! P4 retention: expired files are deleted by DuckLake
-//! P5 TQS runs unchanged on the lake + hot-tail views
-//! P6 bloom filter present on trace_id in every row group
+//! Every storage assumption the engine builds on, as a test that keeps running (local disk).
+//! P1 generated schema → our Parquet writer → `ducklake_add_data_files` (MAP, BLOB, TIMESTAMP_NS)
+//! P2 hot tail + watermark view: counted once before flush, after commit, after drop
+//! P3 compaction swap in one transaction; P4 retention: DuckLake deletes expired files
+//! P5 TQS runs unchanged on the lake views; P6 bloom filter on trace_id in every row group
+//! P7 DuckDB's Arrow appender and export round-trip every generated column type
 
 #![allow(clippy::unwrap_used)]
 
@@ -109,7 +106,6 @@ fn p1_writer_files_register_in_ducklake() {
 fn p2_hot_tail_counted_once() {
     let dir = tempfile::tempdir().unwrap();
     let conn = lake(dir.path());
-    // Hot rows live in the in-memory database with the flush sequence they belong to.
     conn.execute_batch(&format!(
         "CREATE TABLE memory.main.hot_metrics_points ({}, _seq BIGINT);
          CREATE VIEW memory.main.metrics_points AS
@@ -120,7 +116,7 @@ fn p2_hot_tail_counted_once() {
         Table::MetricsPoints.ddl_columns()
     ))
     .unwrap();
-    let batch = points(2, 1_762_740_000_000, 1000); // 2,000 rows
+    let batch = points(2, 1_762_740_000_000, 1000);
     {
         let mut app = conn.appender_to_catalog_and_db("hot_metrics_points", "memory", "main").unwrap();
         // Arrow append needs the `_seq` column too.
@@ -133,7 +129,6 @@ fn p2_hot_tail_counted_once() {
     }
     let n = || count(&conn, "SELECT count(*) FROM memory.main.metrics_points");
     assert_eq!(n(), 2000, "before flush: hot only");
-    // Flush seq 1 and commit its envelope in one catalog transaction.
     let f = put(dir.path(), Table::MetricsPoints, "seq1", &batch);
     conn.execute_batch(&format!(
         "BEGIN; CALL ducklake_add_data_files('lake', 'metrics_points', '{f}');
@@ -161,7 +156,6 @@ fn p3_compaction_swap_and_p4_retention() {
     }
     let before = count(&conn, "SELECT count(*) FROM lake.metrics_points");
     let sum_before: f64 = conn.query_row("SELECT sum(value) FROM lake.metrics_points", [], |r| r.get(0)).unwrap();
-    // Compactor: read L0 sorted, compute positive_delta, write L1 with our writer, swap atomically.
     let list = l0.iter().map(|f| format!("'{f}'")).collect::<Vec<_>>().join(", ");
     let mut stmt = conn
         .prepare(&format!(
@@ -183,7 +177,7 @@ fn p3_compaction_swap_and_p4_retention() {
     assert_eq!(sum_before, sum_after);
     assert_eq!(count(&conn, "SELECT count(DISTINCT filename) FROM lake.metrics_points"), 1);
     assert!(count(&conn, "SELECT count(*) FROM lake.metrics_points WHERE positive_delta IS NOT NULL") > 0);
-    // Retention: expire old snapshots, then DuckLake deletes the swapped-out L0 files it did not write (E6).
+    // Expire old snapshots; DuckLake then deletes the swapped-out L0 files it did not write (E6).
     conn.execute_batch("CALL ducklake_expire_snapshots('lake', older_than => to_timestamp(epoch(now()) + 1)); CALL ducklake_cleanup_old_files('lake', cleanup_all => true);").unwrap();
     let left = l0.iter().filter(|f| std::path::Path::new(f).exists()).count();
     assert_eq!(left, 0, "expired L0 files are deleted by DuckLake");
@@ -251,9 +245,6 @@ fn p6_bloom_on_trace_id() {
     }
 }
 
-/// P7 The ingest arena is an in-memory DuckDB table: the Arrow appender must take every
-/// generated column type (MAP, BLOB trace ids, TIMESTAMP_NS, nullable ints), and DuckDB's
-/// Arrow export must give back batches the Parquet writer accepts.
 #[test]
 fn p7_arrow_appender_round_trip() {
     let dir = tempfile::tempdir().unwrap();
@@ -280,7 +271,6 @@ fn p7_arrow_appender_round_trip() {
     assert_eq!(count(&conn, "SELECT count(*) FROM memory.main.hot_spans WHERE span_attrs['k'] = 'v3'"), 200);
     assert_eq!(count(&conn, "SELECT count(*) FROM memory.main.hot_spans WHERE parent_span_id IS NULL"), 500);
     assert_eq!(count(&conn, "SELECT count(*) FROM memory.main.hot_spans WHERE octet_length(trace_id) = 16"), 1000);
-    // Export sorted by DuckDB, written by our writer, registered in DuckLake.
     let batches: Vec<_> =
         conn.prepare("SELECT * FROM memory.main.hot_spans ORDER BY trace_id, start_time_ns").unwrap().query_arrow([]).unwrap().collect();
     let bytes = parquet::write(Table::Spans, &batches, 8192).unwrap();
@@ -290,7 +280,7 @@ fn p7_arrow_appender_round_trip() {
     assert_eq!(count(&conn, "SELECT count(*) FROM lake.spans WHERE span_attrs['k'] = 'v3'"), 200);
 }
 
-/// Security #75: DuckDB's own attach error repeats the connection string, password included.
+/// DuckDB's own attach error repeats the connection string, password included.
 #[test]
 fn a_failed_attach_does_not_print_the_catalog_password() {
     let conn = duck::open(&duck::DuckSettings { extension_dir: ext_dir(), threads: 1, memory_limit: "256MB".into() }).unwrap();

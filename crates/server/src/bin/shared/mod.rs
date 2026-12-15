@@ -12,10 +12,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub const SCRAPE: i64 = 15_000;
+const PROMETHEUS_SHARD_SERIES: usize = 2000;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Record a correctness check (an equality the report states). Returns `ok` for the report text.
+/// Records an equality the report states. Returns `ok` for the report text.
 pub fn check(ok: bool) -> bool {
     if !ok {
         FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -23,8 +24,8 @@ pub fn check(ok: bool) -> bool {
     ok
 }
 
-/// Call after the report is written: a failed check fails the run, so no workflow publishes a
-/// report that contradicts a claim without anyone noticing.
+/// Call after the report is written, so no workflow quietly publishes a report that contradicts
+/// a claim.
 pub fn finish() -> anyhow::Result<()> {
     anyhow::ensure!(!FAILED.load(std::sync::atomic::Ordering::Relaxed), "a correctness check failed; see the report");
     Ok(())
@@ -39,7 +40,6 @@ pub fn label(k: &str, v: &str) -> Label {
     Label { name: k.into(), value: v.into() }
 }
 
-/// The label sets of the benchmark's series: (name, labels) — counters, gauges, histogram buckets.
 pub fn series_set(n: usize) -> Vec<Vec<Label>> {
     let mut out = vec![];
     for i in 0..n {
@@ -82,7 +82,6 @@ pub fn value(labels: &[Label], idx: usize, k: i64) -> f64 {
     (k as f64 * (1.0 + (idx % 13) as f64)).floor()
 }
 
-/// Remote-write `from..to` (scrape steps) for every series, `clients` requests in flight.
 pub fn backfill(
     base: &str,
     sets: &[Vec<Label>],
@@ -95,8 +94,7 @@ pub fn backfill(
     let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let started = Instant::now();
     let mut handles = vec![];
-    // Requests carry ≤ ~2,000 series × steps, like a Prometheus remote-write shard.
-    let shard = 2000;
+    let series_per_request = PROMETHEUS_SHARD_SERIES;
     for _ in 0..clients {
         let (base, sets, slices, next) = (base.to_string(), sets.to_vec(), slices.clone(), next.clone());
         let end = steps.end;
@@ -106,8 +104,7 @@ pub fn backfill(
             let mut samples = 0;
             loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                // Work items are (time slice, shard), in time order.
-                let shards = sets.len().div_ceil(shard);
+                let shards = sets.len().div_ceil(series_per_request);
                 if i >= slices.len() * shards {
                     break;
                 }
@@ -117,8 +114,8 @@ pub fn backfill(
                     timeseries: sets
                         .iter()
                         .enumerate()
-                        .skip(sh * shard)
-                        .take(shard)
+                        .skip(sh * series_per_request)
+                        .take(series_per_request)
                         .map(|(idx, l)| TimeSeries {
                             labels: l.clone(),
                             samples: ks.iter().map(|k| Sample { value: value(l, idx, *k), timestamp: t0 + k * SCRAPE }).collect(),
@@ -247,7 +244,7 @@ pub fn kv(k: &str, v: &str) -> KeyValue {
     KeyValue { key: k.into(), value: Some(AnyValue { value: Some(any_value::Value::StringValue(v.into())) }), ..Default::default() }
 }
 
-/// `n` traces of 6 spans across 3 services, starts spread over `[from, to)`.
+/// `n` traces of 6 spans across 3 services.
 pub fn traces_request(rng: &mut StdRng, n: usize, from_ns: i64, to_ns: i64) -> (ExportTraceServiceRequest, Vec<[u8; 16]>) {
     let services = ["gateway", "checkout", "payment"];
     let mut by_svc: Vec<Vec<Span>> = vec![vec![]; 3];
@@ -294,8 +291,7 @@ pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Where and when this report was produced, as a block at the top of the report: the proof of
-/// one run. GitHub Actions runs link to the run; a local run says so and names the machine.
+/// Where and when the report was produced: the proof of one run.
 pub fn run_block() -> String {
     let sh = |cmd: &str, args: &[&str]| -> String {
         std::process::Command::new(cmd)

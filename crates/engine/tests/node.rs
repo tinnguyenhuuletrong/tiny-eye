@@ -1,5 +1,4 @@
-//! The node end to end, in process: ingest → hot tail → flush → envelope → checkpoint →
-//! compaction → retention, plus WAL replay after a crash. Local disk, no services.
+//! The node end to end, in process on local disk: ingest to retention, and WAL replay.
 
 #![allow(clippy::unwrap_used)]
 
@@ -19,7 +18,6 @@ fn config(dir: &std::path::Path, env: &[(&str, &str)]) -> Config {
     Config::from_layers(Some(&yaml), &env).unwrap()
 }
 
-/// `n` samples per series of a counter rising 10 per 15 s scrape, ending now.
 fn counter_rows(series: u64, n: i64, end_ms: i64) -> Rows {
     let mut rows = Rows::default();
     for s in 0..series {
@@ -69,10 +67,9 @@ async fn ingest_flush_checkpoint_compact_retain() {
     assert_eq!(node.checkpoint().await.unwrap(), 1);
     assert!((total_rate(&node, now).await - expect).abs() < 1e-9, "committed: counted once (lake + hot above watermark)");
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    node.checkpoint().await.unwrap(); // releases hot rows past the grace period
+    node.checkpoint().await.unwrap();
     assert_eq!(count(&node, "SELECT count(*) FROM memory.main.hot_metrics_points").await, 0);
     assert!((total_rate(&node, now).await - expect).abs() < 1e-9, "lake only");
-    // A second flush in the same hour, then compaction of hours that are closed.
     node.ingest(counter_rows(3, 1, now + 1)).await.unwrap();
     node.flush_and_checkpoint().await.unwrap();
     let files_before = count(&node, "SELECT count(DISTINCT filename) FROM lake.metrics_points").await;
@@ -82,7 +79,6 @@ async fn ingest_flush_checkpoint_compact_retain() {
     assert_eq!(count(&node, "SELECT count(*) FROM lake.metrics_points").await, 63);
     assert!(count(&node, "SELECT count(DISTINCT filename) FROM lake.metrics_points").await < files_before);
     assert_eq!(count(&node, "SELECT count(*) FROM lake.metrics_series").await, 3, "series deduplicated by compaction");
-    // Retention far in the future drops everything and DuckLake deletes the objects.
     node.retain(now + 30 * 86_400_000).await.unwrap();
     assert_eq!(count(&node, "SELECT count(*) FROM lake.metrics_points").await, 0);
 }
@@ -94,9 +90,9 @@ async fn wal_replay_after_crash_loses_nothing() {
     {
         let node = Node::open(config(dir.path(), &[])).await.unwrap();
         node.ingest(counter_rows(2, 10, now)).await.unwrap();
-        node.flush_and_checkpoint().await.unwrap(); // first 20 samples reach the lake
-        node.ingest(counter_rows(2, 5, now + 15_000 * 5)).await.unwrap(); // acknowledged, never flushed
-        node.ingest(counter_rows(1, 3, now)).await.unwrap(); // acknowledged, never flushed
+        node.flush_and_checkpoint().await.unwrap();
+        node.ingest(counter_rows(2, 5, now + 15_000 * 5)).await.unwrap();
+        node.ingest(counter_rows(1, 3, now)).await.unwrap();
         // "kill -9": drop without flushing.
     }
     let node = Node::open(config(dir.path(), &[])).await.unwrap();
@@ -114,8 +110,7 @@ async fn arena_limit_refuses_with_overload() {
     assert!(matches!(r, Err(engine::IngestError::Overloaded)), "{r:?}");
 }
 
-/// Security #74: the limit was read, then charged after the WAL write, so requests in flight
-/// together all passed the same stale check.
+/// Concurrent requests must not all pass one stale arena check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn arena_limit_holds_under_concurrent_ingest() {
     let dir = tempfile::tempdir().unwrap();
@@ -138,8 +133,6 @@ async fn arena_limit_holds_under_concurrent_ingest() {
     assert!(node.hot_bytes() <= limit, "{accepted} of 16 accepted: {} buffered bytes over the {limit} limit", node.hot_bytes());
 }
 
-/// Security #74 (review): a request dropped mid-way (client gone, gRPC deadline) after it
-/// reserved arena bytes must give them back, or the arena fills up for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancelled_ingest_gives_its_arena_bytes_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -204,13 +197,11 @@ async fn spans_and_logs_round_trip_through_the_lake() {
         .await
         .unwrap();
     assert_eq!(e.series[0].points[0].1, 1.0);
-    // Grouping by a resource attribute binds the key (review finding 6).
     let g = node
         .query(r#"{"tqs":"3","id":"g","kind":"table","time":{"from":"-1m"},"queries":[{"name":"n","spans":[],"measure":{"op":"count"},"agg":{"by":["resource.k8s.pod"]}}]}"#)
         .await
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(g.series[0].points[0].1, 10.0);
-    // `exists` on an attribute (review: it bound the key twice and failed).
     let ex = node
         .query(r#"{"tqs":"3","id":"x","kind":"log_search","time":{"from":"-1m"},"search":{"logs":[{"field":"attr.logger","op":"exists","value":false}]}}"#)
         .await
@@ -222,39 +213,37 @@ async fn spans_and_logs_round_trip_through_the_lake() {
     assert_eq!(c.services[0].name, "api");
 }
 
-/// Review finding 1: a flush that fails must be retried before anything newer, so the rows it
-/// held are never hidden by a later commit or released from RAM.
+/// The rows of a failed flush are never hidden by a later commit or released from RAM.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_flush_is_retried_and_loses_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let node = Node::open(config(dir.path(), &[])).await.unwrap();
     let now = now_ms();
-    node.ingest(counter_rows(2, 10, now)).await.unwrap(); // A: 20 samples
+    let twenty_samples_a = counter_rows(2, 10, now);
+    node.ingest(twenty_samples_a).await.unwrap();
     let objects = dir.path().join("objects");
     std::fs::set_permissions(&objects, std::fs::Permissions::from_mode(0o555)).unwrap();
     assert!(node.flush_now().await.is_err(), "flush must fail on a read-only store");
     std::fs::set_permissions(&objects, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(count(&node, "SELECT count(*) FROM metrics_points").await, 20, "A stays visible from RAM");
-    let mut b = counter_rows(1, 5, now);
-    for r in b.series.iter_mut() {
+    let mut five_samples_b = counter_rows(1, 5, now);
+    for r in five_samples_b.series.iter_mut() {
         r.labels.insert("job".into(), "late".into());
         r.series_id = engine::ids::series_id("default", "local", "reqs_total", &r.labels);
     }
-    let id = b.series[0].series_id;
-    for p in b.points.iter_mut() {
+    let id = five_samples_b.series[0].series_id;
+    for p in five_samples_b.points.iter_mut() {
         p.series_id = id;
     }
-    node.ingest(b).await.unwrap(); // B: 5 samples
-    node.flush_and_checkpoint().await.unwrap(); // writes A, then B
+    node.ingest(five_samples_b).await.unwrap();
+    node.flush_and_checkpoint().await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    node.checkpoint().await.unwrap(); // releases hot rows
+    node.checkpoint().await.unwrap();
     assert_eq!(count(&node, "SELECT count(*) FROM memory.main.hot_metrics_points").await, 0);
     assert_eq!(count(&node, "SELECT count(*) FROM lake.metrics_points").await, 25, "A and B both reached the lake");
 }
 
-/// Review finding 2: queries abandoned by their caller (client disconnect) must give their
-/// connection back to the pool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn abandoned_queries_return_their_connection() {
     let dir = tempfile::tempdir().unwrap();
@@ -269,7 +258,7 @@ async fn abandoned_queries_return_their_connection() {
             .await
         });
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        h.abort(); // the HTTP handler future is dropped
+        h.abort();
     }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     for _ in 0..4 {
@@ -277,12 +266,9 @@ async fn abandoned_queries_return_their_connection() {
     }
 }
 
-/// A statement that runs for about a minute (2 DuckDB threads) unless interrupted; bounded, so
-/// a regression fails the test instead of hanging it (runtime shutdown waits for blocking jobs).
+/// Runs about a minute unless interrupted; bounded, so a regression fails instead of hanging.
 const ENDLESS: &str = "SELECT count(*) FROM range(30000000000) a WHERE a.range % 7 = 3";
 
-/// Review finding: a query whose caller went away is interrupted at once, so it cannot run
-/// unbounded and hold its connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn abandoned_queries_are_interrupted() {
     let dir = tempfile::tempdir().unwrap();
@@ -299,7 +285,6 @@ async fn abandoned_queries_are_interrupted() {
     assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
 }
 
-/// Review finding: waiting for a connection and running share one `query.timeout`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pool_wait_and_run_share_one_deadline() {
     let dir = tempfile::tempdir().unwrap();
@@ -322,8 +307,6 @@ async fn pool_wait_and_run_share_one_deadline() {
     assert!(took < std::time::Duration::from_millis(2000), "{took:?}");
 }
 
-/// Review findings 5 and 7: a retried request stores each sample once, and a refused request
-/// does not hide its series row from the retry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn retries_do_not_double_count_or_lose_series() {
     let dir = tempfile::tempdir().unwrap();

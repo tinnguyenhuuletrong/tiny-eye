@@ -1,55 +1,41 @@
-//! OAuth Client ID Metadata Documents (draft-ietf-oauth-client-id-metadata-document-03), the
-//! registration MCP prefers: the `client_id` is an `https` URL, and the document served there
-//! names the client and its redirect URIs. Claude's connectors use it by default.
-//!
-//! Fetching a URL a stranger chose is a server-side request forgery risk, so a fetch:
-//! resolves the host itself and refuses any special-use address (private, loopback, link-local,
-//! …) and then connects to exactly the checked address, never through a proxy; follows no
-//! redirect; reads at most 5 KiB; times out after 5 s; sends no cookies. At most 32 run at once,
-//! one per network (IPv4 address or IPv6 /64), so slow servers cannot hold every slot. What went
-//! wrong is logged, not shown: the page must not become a probe of other servers.
-//!
-//! A document is cached as its `Cache-Control` says, within 5 min – 24 h; errors are never
-//! cached. An expired document is kept for a week and used when fetching it again fails or is
-//! refused as busy (a transient failure does not end a known client's access).
+//! Client ID Metadata Documents (draft-ietf-oauth-client-id-metadata-document-03): the client_id
+//! is an `https` URL whose document names the client and its redirect URIs. Claude uses it.
+//! Fetching a URL a stranger chose invites server-side request forgery, so a fetch connects only
+//! to a checked public address, with no proxy, no redirects, a size limit and a timeout. Errors
+//! are logged, not shown, so the page is not a probe of other servers. An expired document still
+//! serves for a week when a new fetch fails, so a short outage does not lock a known client out.
 
 use crate::Client;
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
 use std::time::Duration;
 
 const MAX_BYTES: usize = 5 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const FETCHES_AT_ONCE: usize = 32;
-/// How long to wait for a free fetch slot before answering busy.
 const SLOT_WAIT: Duration = Duration::from_secs(2);
-/// An expired document still serves when a fresh fetch fails, this long.
 const STALE_S: u64 = 7 * 86_400;
 const MAX_CACHED: usize = 1000;
 const MIN_TTL_S: u64 = 300;
 const MAX_TTL_S: u64 = 86_400;
 const DEFAULT_TTL_S: u64 = 3600;
 
-/// Fetched client documents.
 pub(crate) struct Documents {
-    /// client_id → (client, fresh until, unix s)
+    /// client_id → (client, fresh until in unix s)
     cache: Mutex<HashMap<String, (Client, u64)>>,
     fetches: tokio::sync::Semaphore,
-    /// Networks with a fetch in flight.
-    networks: Mutex<HashSet<String>>,
+    networks_fetching: Mutex<HashSet<String>>,
     /// Tests only: allow `http://` on a loopback host, and loopback addresses.
     loopback: bool,
 }
 
-/// Whether `client_id` names a metadata document rather than a registered client. Registered
-/// ids are random base64url and never contain `://`.
+/// Registered client ids are random base64url and never contain `://`.
 pub(crate) fn is_document(client_id: &str) -> bool {
     client_id.contains("://")
 }
 
-/// Host and port of a valid client_id URL (draft §3): https, no userinfo, a path other than `/`
-/// without `.`/`..` segments, no fragment, not on the issuer's own origin.
+/// Host and port of a client_id URL that follows the draft (§3) and is not on the issuer's origin.
 fn parse(id: &str, issuer: &str, loopback: bool) -> Result<(String, u16), String> {
     let bad = |why: &str| Err(format!("the client_id {id:?} is not a valid metadata document URL: {why}"));
     if id.len() > 2000 || id.chars().any(|c| c.is_whitespace() || c.is_control()) || id.contains('\\') {
@@ -91,9 +77,8 @@ fn parse(id: &str, issuer: &str, loopback: bool) -> Result<(String, u16), String
         return bad("no host");
     }
     let host = host.to_ascii_lowercase();
-    // The fetch goes to the host as the URL parser reads it; the address check uses `host`. The
-    // two must be the same name, or a name the parser rewrites (`a%62`, a soft hyphen) could be
-    // checked as one address and connected to as another (security #80).
+    // The address check uses `host`, the fetch uses the URL parser's host. A name the parser
+    // rewrites (`a%62`, a soft hyphen) could be checked as one address and fetched from another.
     let parsed =
         reqwest::Url::parse(id).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string()));
     if parsed.as_deref() != Some(host.as_str()) {
@@ -105,7 +90,6 @@ fn parse(id: &str, issuer: &str, loopback: bool) -> Result<(String, u16), String
     Ok((host, port))
 }
 
-/// The issuer's host (lowercase) and port.
 fn issuer_origin(issuer: &str) -> Option<(String, u16)> {
     let (rest, default) = match issuer.split_once("://")? {
         ("https", r) => (r, 443),
@@ -126,7 +110,6 @@ fn issuer_origin(issuer: &str) -> Option<(String, u16)> {
     Some((host.to_ascii_lowercase(), port.map_or(Some(default), |p| p.parse().ok())?))
 }
 
-/// The network an address belongs to, for one fetch at a time per network.
 fn network(ip: IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) => v4.to_string(),
@@ -137,33 +120,46 @@ fn network(ip: IpAddr) -> String {
     }
 }
 
-/// Not a special-use address (RFC 6890): what a client document may be fetched from.
+/// Not a special-use address (RFC 6890).
 fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => public_v4(v4),
-        IpAddr::V6(v6) => {
-            // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) addresses.
-            if let Some(v4) = v6.to_ipv4() {
-                return public_v4(v4);
-            }
-            let s = v6.segments();
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00 // unique local
-                || (s[0] & 0xffc0) == 0xfe80 // link-local
-                || (s[0] & 0xffc0) == 0xfec0 // site-local (deprecated)
-                || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
-                || (s[0] == 0x2001 && s[1] == 0) // Teredo
-                || s[0] == 0x2002 // 6to4
-                || (s[0] == 0x64 && s[1] == 0xff9b) // NAT64
-                || (s[0] == 0x100 && s[1] == 0 && s[2] == 0 && s[3] == 0)) // discard
-        }
+        IpAddr::V6(v6) => match v6.to_ipv4() {
+            Some(mapped_or_compatible) => public_v4(mapped_or_compatible),
+            None => public_v6(v6),
+        },
     }
+}
+
+fn public_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    let unique_local = (s[0] & 0xfe00) == 0xfc00;
+    let link_local = (s[0] & 0xffc0) == 0xfe80;
+    let site_local = (s[0] & 0xffc0) == 0xfec0;
+    let documentation = s[0] == 0x2001 && s[1] == 0x0db8;
+    let teredo = s[0] == 0x2001 && s[1] == 0;
+    let six_to_four = s[0] == 0x2002;
+    let nat64 = s[0] == 0x64 && s[1] == 0xff9b;
+    let discard = s[0] == 0x100 && s[1] == 0 && s[2] == 0 && s[3] == 0;
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || unique_local
+        || link_local
+        || site_local
+        || documentation
+        || teredo
+        || six_to_four
+        || nat64
+        || discard)
 }
 
 fn public_v4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
+    let carrier_grade_nat = o[0] == 100 && (o[1] & 0xc0) == 64;
+    let ietf_protocol_assignments = o[0] == 192 && o[1] == 0 && o[2] == 0;
+    let benchmarking = o[0] == 198 && (o[1] & 0xfe) == 18;
+    let reserved = o[0] >= 240;
     !(ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
@@ -172,13 +168,12 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_multicast()
         || o[0] == 0
-        || (o[0] == 100 && (o[1] & 0xc0) == 64) // carrier-grade NAT
-        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
-        || (o[0] == 198 && (o[1] & 0xfe) == 18) // benchmarking
-        || o[0] >= 240)
+        || carrier_grade_nat
+        || ietf_protocol_assignments
+        || benchmarking
+        || reserved)
 }
 
-/// Seconds to keep a document: its `max-age`, within bounds; `no-store`/`no-cache` = the minimum.
 fn ttl(cache_control: Option<&str>) -> u64 {
     let Some(cc) = cache_control else { return DEFAULT_TTL_S };
     let mut ttl = DEFAULT_TTL_S;
@@ -193,7 +188,6 @@ fn ttl(cache_control: Option<&str>) -> u64 {
     ttl.clamp(MIN_TTL_S, MAX_TTL_S)
 }
 
-/// The client a document describes, checked against the draft and this server's rules.
 fn client(id: &str, doc: &serde_json::Value, host: &str) -> Result<Client, String> {
     if doc["client_id"].as_str() != Some(id) {
         return Err("its client_id differs from the URL it was fetched from".into());
@@ -203,7 +197,6 @@ fn client(id: &str, doc: &serde_json::Value, host: &str) -> Result<Client, Strin
             return Err(format!("it contains {secret}; a metadata document describes a public client"));
         }
     }
-    // Only public clients (PKCE, no client authentication) are supported.
     let methods: Vec<&str> = match (&doc["token_endpoint_auth_methods_supported"], &doc["token_endpoint_auth_method"]) {
         (serde_json::Value::Array(a), _) => a.iter().filter_map(|m| m.as_str()).collect(),
         (_, serde_json::Value::String(m)) => vec![m.as_str()],
@@ -231,11 +224,15 @@ fn client(id: &str, doc: &serde_json::Value, host: &str) -> Result<Client, Strin
 
 impl Documents {
     pub(crate) fn new(loopback: bool) -> Documents {
-        Documents { cache: Mutex::default(), fetches: tokio::sync::Semaphore::new(FETCHES_AT_ONCE), networks: Mutex::default(), loopback }
+        Documents {
+            cache: Mutex::default(),
+            fetches: tokio::sync::Semaphore::new(FETCHES_AT_ONCE),
+            networks_fetching: Mutex::default(),
+            loopback,
+        }
     }
 
-    /// The client behind a metadata-document client_id: cached, or fetched now. The error is
-    /// shown to the person signing in; the details of a failed fetch go to the log only.
+    /// The error is shown to the person signing in; details of a failed fetch go to the log only.
     pub(crate) async fn get(&self, id: &str, issuer: &str) -> Result<Client, String> {
         let now = crate::now_s();
         let cached = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
@@ -253,7 +250,6 @@ impl Documents {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(client_id = %id, "client metadata document not usable: {e}");
-                // A known client keeps working through a transient failure (or a flood).
                 return match cached {
                     Some((c, until)) if until + STALE_S > now => Ok(c),
                     _ => Err(format!(
@@ -276,7 +272,7 @@ impl Documents {
     }
 
     async fn fetch(&self, id: &str, host: &str, port: u16) -> Result<(Client, u64), String> {
-        // Resolve once, check every address, then connect only to those (no DNS rebinding).
+        // Resolve once and connect only to the checked addresses: no DNS rebinding.
         let addrs: Vec<SocketAddr> = match host.parse::<IpAddr>() {
             Ok(ip) => vec![SocketAddr::new(ip, port)],
             Err(_) => tokio::net::lookup_host((host, port)).await.map_err(|e| format!("its host does not resolve ({e})"))?.collect(),
@@ -285,12 +281,12 @@ impl Documents {
         if addrs.is_empty() || !addrs.iter().all(allowed) {
             return Err("its host is a private or special-use address".into());
         }
-        // One fetch per network at a time: a slow server cannot take every slot.
+        // A slow server must not take every slot.
         let net = network(addrs[0].ip());
-        if !self.networks.lock().unwrap_or_else(|e| e.into_inner()).insert(net.clone()) {
+        if !self.networks_fetching.lock().unwrap_or_else(|e| e.into_inner()).insert(net.clone()) {
             return Err(format!("busy: a fetch from {net} is already running"));
         }
-        let _done = Release(&self.networks, net);
+        let _done = ReleaseNetworkOnDrop(&self.networks_fetching, net);
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             // A proxy would resolve the host again, past the address check.
@@ -323,10 +319,9 @@ impl Documents {
     }
 }
 
-/// Frees a network's fetch slot when the fetch ends, however it ends.
-struct Release<'a>(&'a Mutex<HashSet<String>>, String);
+struct ReleaseNetworkOnDrop<'a>(&'a Mutex<HashSet<String>>, String);
 
-impl Drop for Release<'_> {
+impl Drop for ReleaseNetworkOnDrop<'_> {
     fn drop(&mut self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
     }
@@ -352,8 +347,7 @@ mod tests {
             "https://user@claude.ai/meta",
             "https://claude.ai\\@evil/meta",
             "https:///meta",
-            // The URL parser normalizes these hosts, so the checked name and the fetched one
-            // would differ (security #80).
+            // The URL parser rewrites these hosts.
             "https://a%62.attacker.example/meta",
             "https://a\u{AD}b.attacker.example/meta",
             "https://te.example.com/clients/me",

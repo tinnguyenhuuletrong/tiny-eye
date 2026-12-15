@@ -1,24 +1,9 @@
-//! OAuth 2.1 for an MCP server on axum, as the MCP authorization specification asks, so remote
-//! clients (Claude and ChatGPT connectors, Claude Code, the MCP Inspector) can connect:
-//!
-//! - discovery: protected-resource metadata (RFC 9728) and authorization-server metadata (RFC 8414);
-//! - client ID metadata documents (draft-ietf-oauth-client-id-metadata-document), which MCP
-//!   prefers and Claude uses by default, and dynamic client registration (RFC 7591);
-//! - the authorization-code grant with PKCE S256 only, bound to the resource (RFC 8707);
-//! - opaque access tokens, refresh tokens rotated on every use (reuse revokes the grant), and
-//!   revocation (RFC 7009).
-//!
-//! How a person signs in is an [`IdentityProvider`]: [`Accounts`] (named accounts with Argon2id
-//! password hashes, for a single user or a small team) is built in; an upstream OpenID Connect
-//! login can implement the same trait with [`Begin::Redirect`] and `/oauth/callback`.
-//!
-//! The application keeps its own resource (`/mcp`): it calls [`OAuth::verify`] on a bearer token
-//! and answers `401` with [`OAuth::challenge`] as `WWW-Authenticate`. [`OAuth::router`] serves
-//! every OAuth endpoint; [`is_endpoint`] tells the application which paths are public.
-//!
-//! Clients and refresh tokens persist in a JSON file (mode 0600) when a store path is set; access
-//! tokens, codes and pending logins live in memory (a restart makes clients refresh). Tokens are
-//! kept only as SHA-256 hashes.
+//! OAuth 2.1 for an MCP server on axum, as the MCP authorization spec asks: discovery (RFC 9728,
+//! RFC 8414), client ID metadata documents and dynamic registration (RFC 7591), the code grant
+//! with PKCE S256 bound to the resource (RFC 8707), rotating refresh tokens, revocation (RFC 7009).
+//! A person signs in through an [`IdentityProvider`]; [`Accounts`] is built in. The app calls
+//! [`OAuth::verify`] on bearer tokens and merges [`OAuth::router`]. Tokens are kept only as SHA-256
+//! hashes; clients and refresh tokens persist in a JSON file (mode 0600) when a store is set.
 
 mod accounts;
 mod cimd;
@@ -42,34 +27,28 @@ use std::time::Duration;
 
 /// Codes are exchanged within seconds; a minute covers slow networks.
 const CODE_TTL_S: u64 = 60;
-/// A login page may sit open this long.
-const LOGIN_TTL_S: u64 = 600;
-/// Wrong answers on one login page before it is closed.
-const LOGIN_ATTEMPTS: u32 = 5;
+const LOGIN_PAGE_TTL_S: u64 = 600;
+const MAX_ATTEMPTS_PER_LOGIN: u32 = 5;
+const SIGN_IN_EXPIRED: &str = "This sign-in has expired. Start again from the application.";
 const MAX_CLIENTS: usize = 1000;
 const MAX_LOGINS: usize = 10_000;
 const MAX_REDIRECT_URIS: usize = 10;
-/// A registration request's body, at most: it is stored, and anyone may send one.
+/// Anyone may register, and the registration is stored.
 const MAX_REGISTRATION_BYTES: usize = 4096;
 
-/// What the server is and how long its tokens live.
 #[derive(Debug, Clone)]
 pub struct Settings {
-    /// The public origin the server is reached at, `https://host[:port]` (`http://` only for a
-    /// loopback host): the issuer, and the base of every endpoint URL.
+    /// The public origin, `https://host[:port]` (`http://` only on loopback), with no trailing slash.
     pub issuer: String,
-    /// Path of the protected MCP endpoint on the issuer, e.g. `/mcp`.
     pub resource_path: String,
-    /// Every scope the application knows, in the order the login page lists them.
+    /// In the order the login page lists them.
     pub scopes: Vec<String>,
     pub access_ttl: Duration,
     pub refresh_ttl: Duration,
-    /// JSON file for clients and refresh tokens; `None` keeps them in memory only.
+    /// `None` keeps clients and refresh tokens in memory only.
     pub store: Option<PathBuf>,
-    /// Shown on the login page.
     pub service_name: String,
-    /// Tests only: fetch client metadata documents from `http://` loopback addresses. Never
-    /// set this in production: it lets a client_id point at this machine.
+    /// Tests only. It lets a client_id point at this machine.
     #[doc(hidden)]
     pub test_loopback_client_documents: bool,
 }
@@ -79,20 +58,22 @@ impl Settings {
         format!("{}{path}", self.issuer)
     }
 
-    /// The resource identifier: the MCP endpoint's URL.
+    fn is_this_resource(&self, requested: &str) -> bool {
+        let requested = requested.trim_end_matches('/');
+        requested == self.resource() || requested == self.issuer
+    }
+
     pub fn resource(&self) -> String {
         self.url(&self.resource_path)
     }
 }
 
-/// Who signed in and what they may do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Principal {
     pub subject: String,
     pub scopes: Vec<String>,
-    /// Changes when the person's credentials do (for [`Accounts`], a fingerprint of the password
-    /// hash). A refresh that finds another stamp ends the sign-in: a new password signs everyone
-    /// out.
+    /// Changes when the person's credentials do. A refresh that finds another stamp ends the
+    /// sign-in, so a new password signs everyone out.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stamp: String,
 }
@@ -100,13 +81,12 @@ pub struct Principal {
 /// Why a sign-in did not succeed. The message is shown to the person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
-    /// Wrong credentials, a locked account: counts toward the sign-in's attempt limit.
+    /// Counts toward the sign-in's attempt limit.
     Denied(String),
-    /// The provider could not check now (too busy): try again; not counted.
+    /// The provider is too busy to check now. Not counted against the person.
     Busy(String),
 }
 
-/// One input of a login form.
 #[derive(Debug, Clone)]
 pub struct Field {
     pub name: &'static str,
@@ -114,23 +94,20 @@ pub struct Field {
     pub secret: bool,
 }
 
-/// How a login starts.
 pub enum Begin {
-    /// These fields on the consent page; their values go to [`IdentityProvider::finish`].
+    /// Fields for the consent page; their values go to [`IdentityProvider::finish`].
     Form(Vec<Field>),
-    /// Send the browser here (an upstream identity provider). It must come back to
-    /// `<issuer>/oauth/callback` with `state` set to the login id given to `begin`; the query
-    /// goes to [`IdentityProvider::finish`].
+    /// An upstream login. It must return to `<issuer>/oauth/callback` with `state` set to the
+    /// login id given to `begin`.
     Redirect(String),
 }
 
 /// How a person proves who they are. Swap the built-in [`Accounts`] for another login.
 pub trait IdentityProvider: Send + Sync + 'static {
     fn begin(&self, login: &str) -> Begin;
-    /// The person from the form fields or the callback query, or why not.
+    /// Reads the form fields or the callback query.
     fn finish(&self, input: &HashMap<String, String>) -> impl Future<Output = Result<Principal, Refused>> + Send;
-    /// The person as of now, when a refresh token is used: `None` ends the grant (account
-    /// removed); the scopes returned replace the grant's (never wider than it).
+    /// Called on each refresh. `None` ends the grant; the scopes returned narrow the grant's.
     fn refresh(&self, p: &Principal) -> Option<Principal> {
         Some(p.clone())
     }
@@ -142,8 +119,7 @@ struct Client {
     redirect_uris: Vec<String>,
     created_s: u64,
     last_used_s: u64,
-    /// The client_id's host, for a client from a metadata document: shown on the consent page,
-    /// since that host vouches for the name.
+    /// For a metadata-document client: the consent page shows it, as it vouches for the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host: Option<String>,
 }
@@ -152,8 +128,7 @@ struct Client {
 struct Grant {
     principal: Principal,
     client_id: String,
-    /// All tokens issued from one authorization share it; reuse of a rotated refresh token
-    /// revokes the whole family.
+    /// Shared by every token of one sign-in, so a leaked refresh token can end them all.
     family: String,
     expires_s: u64,
 }
@@ -169,7 +144,6 @@ struct RefreshToken {
 struct Login {
     client_id: String,
     client_name: String,
-    /// For a metadata-document client: the client_id's host, which vouches for it.
     client_host: Option<String>,
     redirect_uri: String,
     state: Option<String>,
@@ -186,40 +160,34 @@ struct Code {
     expires_s: u64,
 }
 
-/// What persists across restarts.
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     clients: HashMap<String, Client>,
-    /// SHA-256 (hex) of the token → the token.
     refresh: HashMap<String, RefreshToken>,
 }
 
 #[derive(Default)]
 struct Live {
     saved: Saved,
-    /// Bumped by every change to `saved`; numbers the snapshots written to the store.
-    version: u64,
+    saved_version: u64,
     access: HashMap<String, Grant>,
     codes: HashMap<String, Code>,
     logins: HashMap<String, Login>,
 }
 
-/// The authorization server and resource-server check.
 pub struct OAuth<P> {
     settings: Settings,
     provider: P,
     live: Mutex<Live>,
     documents: cimd::Documents,
-    /// The version of the snapshot last written to the store.
-    written: Mutex<u64>,
+    written_version: Mutex<u64>,
 }
 
 fn now_s() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// 32 random bytes, base64url: an unguessable token, code or id.
-fn random() -> String {
+fn random_token() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("the OS random source");
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
@@ -241,33 +209,16 @@ fn redirect_uri_ok(uri: &str) -> bool {
     if uri.len() > 2000 || uri.contains('#') || uri.contains('\\') || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
-    // No userinfo: `http://localhost:1@evil.example/` is a request to evil.example.
-    if let Some((_, rest)) = uri.split_once("://")
-        && rest.split(['/', '?']).next().unwrap_or_default().contains('@')
-    {
+    if has_userinfo(uri) {
         return false;
     }
     let Some((scheme, rest)) = uri.split_once(':') else { return false };
     let scheme = scheme.to_ascii_lowercase();
+    let host = || host_of(rest.strip_prefix("//").unwrap_or_default());
     match scheme.as_str() {
-        // A host is required: the consent page shows it as the destination (security #81).
-        "https" => rest.strip_prefix("//").is_some_and(|r| {
-            let authority = r.split(['/', '?']).next().unwrap_or_default();
-            let host = match authority.strip_prefix('[') {
-                Some(v6) => v6.split(']').next().unwrap_or_default(),
-                None => authority.split(':').next().unwrap_or_default(),
-            };
-            !host.is_empty()
-        }),
-        "http" => {
-            let host = rest.strip_prefix("//").unwrap_or_default();
-            let host = host.split(['/', '?']).next().unwrap_or_default();
-            let host = match host.strip_prefix('[') {
-                Some(v6) => v6.split(']').next().unwrap_or_default(),
-                None => host.split(':').next().unwrap_or_default(),
-            };
-            matches!(host, "localhost" | "127.0.0.1" | "::1")
-        }
+        // The consent page shows the host as the destination.
+        "https" => rest.starts_with("//") && !host().is_empty(),
+        "http" => matches!(host(), "localhost" | "127.0.0.1" | "::1"),
         "javascript" | "data" | "file" | "vbscript" | "about" | "blob" | "ftp" | "ws" | "wss" => false,
         s => {
             !s.is_empty()
@@ -277,12 +228,23 @@ fn redirect_uri_ok(uri: &str) -> bool {
     }
 }
 
-/// Whether a requested redirect URI matches a registered one: exactly, or, for `http` on a
-/// loopback host, with any port (RFC 8252 §7.3: native apps pick a free port at run time).
+/// `http://localhost:1@evil.example/` is a request to evil.example.
+fn has_userinfo(uri: &str) -> bool {
+    uri.split_once("://").is_some_and(|(_, rest)| rest.split(['/', '?']).next().unwrap_or_default().contains('@'))
+}
+
+fn host_of(after_scheme: &str) -> &str {
+    let authority = after_scheme.split(['/', '?']).next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    }
+}
+
+/// Exact match, or, for `http` on a loopback host, any port (RFC 8252 §7.3: native apps pick a
+/// free port at run time).
 fn redirect_matches(registered: &str, requested: &str) -> bool {
-    // The authority must be exactly host[:digits]: `http://localhost:1@evil.example/` is a
-    // request to evil.example, not to a loopback port.
-    fn without_port(uri: &str) -> Option<String> {
+    fn loopback_without_port(uri: &str) -> Option<String> {
         let rest = uri.strip_prefix("http://")?;
         let end = rest.find(['/', '?']).unwrap_or(rest.len());
         let (authority, tail) = rest.split_at(end);
@@ -304,13 +266,23 @@ fn redirect_matches(registered: &str, requested: &str) -> bool {
     if !redirect_uri_ok(requested) {
         return false;
     }
-    registered == requested || without_port(registered).is_some_and(|r| without_port(requested).is_some_and(|q| q == r))
+    registered == requested || loopback_without_port(registered).is_some_and(|r| loopback_without_port(requested).is_some_and(|q| q == r))
 }
 
-/// The host part of a redirect URI, for the consent page ("you will return to …").
-fn destination(uri: &str) -> String {
+fn redirect_authority(uri: &str) -> String {
     let rest = uri.split_once("://").map_or(uri, |(_, r)| r);
     rest.split(['/', '?']).next().unwrap_or(rest).to_string()
+}
+
+fn redirect_with(redirect_uri: &str, query: &[(&str, Option<&str>)]) -> Response {
+    let mut q = form_urlencoded::Serializer::new(String::new());
+    for (key, value) in query {
+        if let Some(value) = value {
+            q.append_pair(key, value);
+        }
+    }
+    let sep = if redirect_uri.contains('?') { '&' } else { '?' };
+    Redirect::to(&format!("{redirect_uri}{sep}{}", q.finish())).into_response()
 }
 
 /// Whether `path` is served by [`OAuth::router`] (public: no bearer token needed).
@@ -323,7 +295,6 @@ fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
 }
 
 impl<P: IdentityProvider> OAuth<P> {
-    /// The server with its saved clients and refresh tokens loaded from `settings.store`.
     pub fn new(settings: Settings, provider: P) -> anyhow::Result<Arc<Self>> {
         anyhow::ensure!(!settings.issuer.ends_with('/'), "the issuer has no trailing slash: {}", settings.issuer);
         let saved = match &settings.store {
@@ -339,7 +310,7 @@ impl<P: IdentityProvider> OAuth<P> {
             provider,
             live: Mutex::new(Live { saved, ..Default::default() }),
             documents,
-            written: Mutex::new(0),
+            written_version: Mutex::new(0),
         }))
     }
 
@@ -351,23 +322,21 @@ impl<P: IdentityProvider> OAuth<P> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Drops whatever has expired.
-    fn prune(live: &mut Live, now: u64) {
+    fn drop_expired(live: &mut Live, now: u64) {
         live.access.retain(|_, g| g.expires_s > now);
         live.codes.retain(|_, c| c.expires_s > now);
         live.logins.retain(|_, l| l.expires_s > now);
         live.saved.refresh.retain(|_, r| r.grant.expires_s > now);
     }
 
-    /// Writes clients and refresh tokens (atomically, mode 0600), after releasing the lock, so
-    /// token checks never wait for the disk; an older snapshot never replaces a newer one.
-    /// Errors are logged: a failed write costs a re-login after a restart, not a refusal now.
+    /// Writes after releasing the lock, so token checks never wait for the disk. A failed write
+    /// is only logged: it costs a sign-in after a restart, not a refusal now.
     fn save(&self, mut live: std::sync::MutexGuard<'_, Live>) {
         let Some(path) = &self.settings.store else { return };
-        live.version += 1;
-        let (version, bytes) = (live.version, serde_json::to_vec(&live.saved));
+        live.saved_version += 1;
+        let (version, bytes) = (live.saved_version, serde_json::to_vec(&live.saved));
         drop(live);
-        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        let mut written = self.written_version.lock().unwrap_or_else(|e| e.into_inner());
         if *written >= version {
             return;
         }
@@ -391,13 +360,12 @@ impl<P: IdentityProvider> OAuth<P> {
         }
     }
 
-    /// The person behind a bearer token, if it is a live access token of this server.
     pub fn verify(&self, token: &str) -> Option<Principal> {
         let live = self.lock();
         live.access.get(&sha256(token)).filter(|g| g.expires_s > now_s()).map(|g| g.principal.clone())
     }
 
-    /// The `WWW-Authenticate` value for a `401` on the resource: where its metadata is.
+    /// The `WWW-Authenticate` value for a `401` on the resource.
     pub fn challenge(&self) -> String {
         format!(
             "Bearer resource_metadata=\"{}\"",
@@ -405,7 +373,7 @@ impl<P: IdentityProvider> OAuth<P> {
         )
     }
 
-    /// Every OAuth endpoint. Merge it into the application's router, outside its bearer auth.
+    /// Merge it into the application's router, outside its bearer auth.
     pub fn router(self: &Arc<Self>) -> Router {
         Router::new()
             .route("/.well-known/oauth-protected-resource", get(Self::resource_metadata))
@@ -477,28 +445,12 @@ impl<P: IdentityProvider> OAuth<P> {
         }
         let name: String = req["client_name"].as_str().unwrap_or("unnamed client").chars().take(100).collect();
         let now = now_s();
-        let id = random();
+        let id = random_token();
         {
             let mut live = s.lock();
-            Self::prune(&mut live, now);
-            if live.saved.clients.len() >= MAX_CLIENTS {
-                // Make room: a client with no live grant, preferring one idle long enough that it
-                // is not in the middle of a sign-in, then the least recently used. Registration is
-                // open to anyone, so a flood of them must not lock real clients out.
-                let held: std::collections::HashSet<&String> = live.saved.refresh.values().map(|r| &r.grant.client_id).collect();
-                let idle = live
-                    .saved
-                    .clients
-                    .iter()
-                    .filter(|(k, _)| !held.contains(k))
-                    .min_by_key(|(_, c)| (c.last_used_s + LOGIN_TTL_S >= now, c.last_used_s))
-                    .map(|(k, _)| k.clone());
-                match idle {
-                    Some(k) => {
-                        live.saved.clients.remove(&k);
-                    }
-                    None => return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "too many registered clients"),
-                }
+            Self::drop_expired(&mut live, now);
+            if live.saved.clients.len() >= MAX_CLIENTS && !Self::evict_a_client(&mut live, now) {
+                return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "too many registered clients");
             }
             live.saved.clients.insert(
                 id.clone(),
@@ -523,19 +475,25 @@ impl<P: IdentityProvider> OAuth<P> {
             .into_response()
     }
 
-    /// Sends an error to the client's redirect URI (only once that URI is known to be the
-    /// client's own).
-    fn redirect_error(redirect_uri: &str, error: &str, state: Option<&str>) -> Response {
-        let mut q = form_urlencoded::Serializer::new(String::new());
-        q.append_pair("error", error);
-        if let Some(st) = state {
-            q.append_pair("state", st);
-        }
-        let sep = if redirect_uri.contains('?') { '&' } else { '?' };
-        Redirect::to(&format!("{redirect_uri}{sep}{}", q.finish())).into_response()
+    /// Anyone may register, so a flood must not lock real clients out. Evicts a client with no
+    /// live grant, idle long enough not to be mid sign-in if possible, else the least recently used.
+    fn evict_a_client(live: &mut Live, now: u64) -> bool {
+        let held: std::collections::HashSet<&String> = live.saved.refresh.values().map(|r| &r.grant.client_id).collect();
+        let idle = live
+            .saved
+            .clients
+            .iter()
+            .filter(|(k, _)| !held.contains(k))
+            .min_by_key(|(_, c)| (c.last_used_s + LOGIN_PAGE_TTL_S >= now, c.last_used_s))
+            .map(|(k, _)| k.clone());
+        idle.is_some_and(|k| live.saved.clients.remove(&k).is_some())
     }
 
-    /// `GET /oauth/authorize`: checks the request, then shows the login and consent page.
+    /// Only once the redirect URI is known to be the client's own.
+    fn redirect_error(redirect_uri: &str, error: &str, state: Option<&str>) -> Response {
+        redirect_with(redirect_uri, &[("error", Some(error)), ("state", state)])
+    }
+
     async fn authorize(State(s): State<Arc<Self>>, Query(q): Query<HashMap<String, String>>) -> Response {
         let get = |k: &str| q.get(k).map(String::as_str).filter(|v| !v.is_empty());
         let (Some(client_id), Some(redirect_uri)) = (get("client_id"), get("redirect_uri")) else {
@@ -547,7 +505,7 @@ impl<P: IdentityProvider> OAuth<P> {
                 Err(e) => return page::error(&s.settings.service_name, &e),
             }
         } else {
-            // Touched, so a client in the middle of a sign-in is never the one evicted.
+            // Touched, so a client in the middle of a sign-in is not the one evicted.
             let client = s.lock().saved.clients.get_mut(client_id).map(|c| {
                 c.last_used_s = now_s();
                 c.clone()
@@ -560,7 +518,6 @@ impl<P: IdentityProvider> OAuth<P> {
         if !client.redirect_uris.iter().any(|u| redirect_matches(u, redirect_uri)) {
             return page::error(&s.settings.service_name, "This sign-in link returns to an address the application did not register.");
         }
-        // From here errors go back to the client.
         let state = get("state");
         if get("response_type") != Some("code") {
             return Self::redirect_error(redirect_uri, "unsupported_response_type", state);
@@ -568,10 +525,7 @@ impl<P: IdentityProvider> OAuth<P> {
         let (Some(challenge), Some("S256")) = (get("code_challenge"), get("code_challenge_method")) else {
             return Self::redirect_error(redirect_uri, "invalid_request", state);
         };
-        if let Some(r) = get("resource")
-            && r.trim_end_matches('/') != s.settings.resource()
-            && r.trim_end_matches('/') != s.settings.issuer
-        {
+        if get("resource").is_some_and(|r| !s.settings.is_this_resource(r)) {
             return Self::redirect_error(redirect_uri, "invalid_target", state);
         }
         let scopes: Vec<String> = match get("scope") {
@@ -581,7 +535,7 @@ impl<P: IdentityProvider> OAuth<P> {
         if scopes.is_empty() || scopes.iter().any(|x| !s.settings.scopes.contains(x)) {
             return Self::redirect_error(redirect_uri, "invalid_scope", state);
         }
-        let login_id = random();
+        let login_id = random_token();
         let login = Login {
             client_id: client_id.into(),
             client_name: client.name.clone(),
@@ -590,14 +544,14 @@ impl<P: IdentityProvider> OAuth<P> {
             state: state.map(String::from),
             challenge: challenge.into(),
             scopes,
-            expires_s: now_s() + LOGIN_TTL_S,
+            expires_s: now_s() + LOGIN_PAGE_TTL_S,
             attempts: 0,
         };
         {
             let mut live = s.lock();
-            Self::prune(&mut live, now_s());
+            Self::drop_expired(&mut live, now_s());
             if live.logins.len() >= MAX_LOGINS {
-                // A flood of abandoned sign-ins must not block new ones: drop the oldest.
+                // Abandoned sign-ins must not block new ones.
                 if let Some(oldest) = live.logins.iter().min_by_key(|(_, l)| l.expires_s).map(|(k, _)| k.clone()) {
                     live.logins.remove(&oldest);
                 }
@@ -609,7 +563,7 @@ impl<P: IdentityProvider> OAuth<P> {
             Begin::Form(fields) => page::login(
                 &s.settings.service_name,
                 (&login.client_name, login.client_host.as_deref()),
-                &destination(redirect_uri),
+                &redirect_authority(redirect_uri),
                 &login.scopes,
                 &login_id,
                 &fields,
@@ -618,37 +572,33 @@ impl<P: IdentityProvider> OAuth<P> {
         }
     }
 
-    /// `POST /oauth/authorize`: the login form, with `login` and `action` (allow / deny).
     async fn authorize_submit(State(s): State<Arc<Self>>, Form(f): Form<HashMap<String, String>>) -> Response {
         let login_id = f.get("login").cloned().unwrap_or_default();
         if f.get("action").map(String::as_str) == Some("deny") {
             let login = s.lock().logins.remove(&login_id);
             return match login {
                 Some(l) => Self::redirect_error(&l.redirect_uri, "access_denied", l.state.as_deref()),
-                None => page::error(&s.settings.service_name, "This sign-in has expired. Start again from the application."),
+                None => page::error(&s.settings.service_name, SIGN_IN_EXPIRED),
             };
         }
         s.finish(&login_id, &f).await
     }
 
-    /// `GET /oauth/callback`: an upstream identity provider returning (`state` = login id).
     async fn callback(State(s): State<Arc<Self>>, Query(q): Query<HashMap<String, String>>) -> Response {
         let login_id = q.get("state").cloned().unwrap_or_default();
-        // Only a provider that redirects comes back here; a form login (a password) never takes
-        // its input from a URL, where proxies log it.
+        // A password never comes from a URL, where proxies log it.
         if matches!(s.provider.begin(&login_id), Begin::Form(_)) {
             return page::error(&s.settings.service_name, "This sign-in does not use a callback.");
         }
         s.finish(&login_id, &q).await
     }
 
-    /// Signs the person in through the provider and sends the client a code.
     async fn finish(&self, login_id: &str, input: &HashMap<String, String>) -> Response {
-        // The attempt counts before the (slow) check, so parallel posts cannot exceed the limit.
+        // Counted before the slow check, so parallel posts cannot pass the limit.
         let login = {
             let mut live = self.lock();
             match live.logins.get_mut(login_id) {
-                Some(l) if l.attempts >= LOGIN_ATTEMPTS => {
+                Some(l) if l.attempts >= MAX_ATTEMPTS_PER_LOGIN => {
                     live.logins.remove(login_id);
                     return page::error(&self.settings.service_name, "Too many failed attempts. Start again from the application.");
                 }
@@ -656,7 +606,7 @@ impl<P: IdentityProvider> OAuth<P> {
                     l.attempts += 1;
                     l.clone()
                 }
-                None => return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application."),
+                None => return page::error(&self.settings.service_name, SIGN_IN_EXPIRED),
             }
         };
         let principal = match self.provider.finish(input).await {
@@ -664,12 +614,12 @@ impl<P: IdentityProvider> OAuth<P> {
             Err(refused) => {
                 let mut live = self.lock();
                 let Some(l) = live.logins.get_mut(login_id) else {
-                    return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application.");
+                    return page::error(&self.settings.service_name, SIGN_IN_EXPIRED);
                 };
                 let message = match refused {
                     Refused::Denied(m) => m,
                     Refused::Busy(m) => {
-                        l.attempts = l.attempts.saturating_sub(1); // not the person's fault
+                        l.attempts = l.attempts.saturating_sub(1);
                         m
                     }
                 };
@@ -678,7 +628,7 @@ impl<P: IdentityProvider> OAuth<P> {
                     Begin::Form(fields) => page::login(
                         &self.settings.service_name,
                         (&login.client_name, login.client_host.as_deref()),
-                        &destination(&login.redirect_uri),
+                        &redirect_authority(&login.redirect_uri),
                         &login.scopes,
                         login_id,
                         &fields,
@@ -691,30 +641,22 @@ impl<P: IdentityProvider> OAuth<P> {
         let granted: Vec<String> = login.scopes.iter().filter(|x| principal.scopes.contains(x)).cloned().collect();
         let mut live = self.lock();
         let Some(login) = live.logins.remove(login_id) else {
-            return page::error(&self.settings.service_name, "This sign-in has expired. Start again from the application.");
+            return page::error(&self.settings.service_name, SIGN_IN_EXPIRED);
         };
         if granted.is_empty() {
             drop(live);
             return Self::redirect_error(&login.redirect_uri, "access_denied", login.state.as_deref());
         }
-        let code = random();
+        let code = random_token();
         let principal = Principal { subject: principal.subject, scopes: granted, stamp: principal.stamp };
         tracing::info!(subject = %principal.subject, scopes = ?principal.scopes, "OAuth sign-in");
         live.codes.insert(sha256(&code), Code { login: login.clone(), principal, expires_s: now_s() + CODE_TTL_S });
         drop(live);
-        let mut q = form_urlencoded::Serializer::new(String::new());
-        q.append_pair("code", &code);
-        if let Some(st) = &login.state {
-            q.append_pair("state", st);
-        }
-        q.append_pair("iss", &self.settings.issuer);
-        let sep = if login.redirect_uri.contains('?') { '&' } else { '?' };
-        Redirect::to(&format!("{}{sep}{}", login.redirect_uri, q.finish())).into_response()
+        let query = [("code", Some(code.as_str())), ("state", login.state.as_deref()), ("iss", Some(&self.settings.issuer))];
+        redirect_with(&login.redirect_uri, &query)
     }
 
-    /// Issues an access and a refresh token for `grant` (a new family member).
-    /// The sign-in (grant family) ends at `grant_end_s`: it lasts `refresh_ttl` from the sign-in,
-    /// and refreshing does not extend it.
+    /// The sign-in ends at `grant_end_s`, `refresh_ttl` after it began: refreshing never extends it.
     fn issue(
         &self,
         mut live: std::sync::MutexGuard<'_, Live>,
@@ -724,7 +666,7 @@ impl<P: IdentityProvider> OAuth<P> {
         grant_end_s: u64,
     ) -> Response {
         let now = now_s();
-        let (access, refresh) = (random(), random());
+        let (access, refresh) = (random_token(), random_token());
         let grant = |expires_s: u64| Grant { principal: principal.clone(), client_id: client_id.into(), family: family.into(), expires_s };
         let access_end = (now + self.settings.access_ttl.as_secs()).min(grant_end_s);
         live.access.insert(sha256(&access), grant(access_end));
@@ -746,19 +688,23 @@ impl<P: IdentityProvider> OAuth<P> {
             .into_response()
     }
 
-    /// Ends every token of a grant family.
     fn revoke_family(live: &mut Live, family: &str) {
         live.access.retain(|_, g| g.family != family);
         live.saved.refresh.retain(|_, r| r.grant.family != family);
     }
 
-    /// `POST /oauth/token`: authorization_code (with PKCE) and refresh_token (rotating).
+    fn end_grant(&self, mut live: std::sync::MutexGuard<'_, Live>, family: &str, why: &str) -> Response {
+        Self::revoke_family(&mut live, family);
+        self.save(live);
+        oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", why)
+    }
+
     async fn token(State(s): State<Arc<Self>>, Form(f): Form<HashMap<String, String>>) -> Response {
         let get = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
         let grant_err = |d: &str| oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", d);
         let client_id = get("client_id");
         let mut live = s.lock();
-        Self::prune(&mut live, now_s());
+        Self::drop_expired(&mut live, now_s());
         match get("grant_type") {
             "authorization_code" => {
                 // A code is single-use: removed before it is checked.
@@ -772,13 +718,10 @@ impl<P: IdentityProvider> OAuth<P> {
                 if !pkce_ok(get("code_verifier"), &code.login.challenge) {
                     return grant_err("code_verifier does not match the code_challenge");
                 }
-                if let Some(r) = f.get("resource")
-                    && r.trim_end_matches('/') != s.settings.resource()
-                    && r.trim_end_matches('/') != s.settings.issuer
-                {
+                if f.get("resource").is_some_and(|r| !s.settings.is_this_resource(r)) {
                     return oauth_error(StatusCode::BAD_REQUEST, "invalid_target", "unknown resource");
                 }
-                let (family, end) = (random(), now_s() + s.settings.refresh_ttl.as_secs());
+                let (family, end) = (random_token(), now_s() + s.settings.refresh_ttl.as_secs());
                 s.issue(live, code.principal, client_id, &family, end)
             }
             "refresh_token" => {
@@ -788,32 +731,22 @@ impl<P: IdentityProvider> OAuth<P> {
                     return grant_err("the refresh token was issued to another client");
                 }
                 if old.used {
-                    // A rotated-out token came back: it leaked. End the whole grant.
                     tracing::warn!(subject = %old.grant.principal.subject, "a used refresh token was presented again; revoking the grant");
-                    Self::revoke_family(&mut live, &old.grant.family);
-                    s.save(live);
-                    return grant_err("refresh token already used; sign in again");
+                    return s.end_grant(live, &old.grant.family, "refresh token already used; sign in again");
                 }
                 let Some(now) = s.provider.refresh(&old.grant.principal) else {
-                    Self::revoke_family(&mut live, &old.grant.family);
-                    s.save(live);
-                    return grant_err("the account no longer exists");
+                    return s.end_grant(live, &old.grant.family, "the account no longer exists");
                 };
                 if now.stamp != old.grant.principal.stamp {
-                    Self::revoke_family(&mut live, &old.grant.family);
-                    s.save(live);
-                    return grant_err("the account's password changed; sign in again");
+                    return s.end_grant(live, &old.grant.family, "the account's password changed; sign in again");
                 }
                 let scopes: Vec<String> = old.grant.principal.scopes.iter().filter(|x| now.scopes.contains(x)).cloned().collect();
                 if scopes.is_empty() {
-                    Self::revoke_family(&mut live, &old.grant.family);
-                    s.save(live);
-                    return grant_err("the account no longer has any of the granted scopes");
+                    return s.end_grant(live, &old.grant.family, "the account no longer has any of the granted scopes");
                 }
                 if let Some(r) = live.saved.refresh.get_mut(&key) {
                     r.used = true;
                 }
-                // The new tokens end when the sign-in does.
                 s.issue(
                     live,
                     Principal { subject: now.subject, scopes, stamp: now.stamp },
@@ -827,7 +760,7 @@ impl<P: IdentityProvider> OAuth<P> {
         }
     }
 
-    /// `POST /oauth/revoke` (RFC 7009): always `200`; a refresh token ends its whole grant.
+    /// RFC 7009 answers `200` even for an unknown token.
     async fn revoke(State(s): State<Arc<Self>>, Form(f): Form<HashMap<String, String>>) -> Response {
         let key = sha256(f.get("token").map(String::as_str).unwrap_or_default());
         let mut live = s.lock();
@@ -887,7 +820,7 @@ mod tests {
             assert!(redirect_uri_ok(ok), "{ok}");
         }
         for bad in [
-            "https:///cb", // no host: the consent page would show an empty destination (security #81)
+            "https:///cb", // no host: the consent page would show an empty destination
             "https://:443/cb",
             "http://evil.example/cb",
             "http://localhost.evil.example/cb",

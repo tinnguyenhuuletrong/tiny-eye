@@ -12,12 +12,10 @@ use std::time::Duration;
 
 pub const DEFAULT_YAML: &str = include_str!("../../../config/default.yaml");
 const ENV_PREFIX: &str = "TINY_EYE__";
-/// Placeholder in `duckdb.extension_dir` for the directory of the running binary, so a release
-/// tarball finds the extensions shipped next to it from any working directory.
+/// Stands for the binary's directory, so a release finds the extensions shipped next to it.
 const EXE_DIR: &str = "{exe_dir}";
 
-/// The directory of the running binary, symlinks resolved (a link in `~/.local/bin` still finds
-/// the files next to the real binary); `.` if it cannot be told.
+/// Symlinks resolved: a link in `~/.local/bin` still finds the files next to the real binary.
 fn exe_dir() -> String {
     std::env::current_exe()
         .and_then(std::fs::canonicalize)
@@ -26,8 +24,7 @@ fn exe_dir() -> String {
         .unwrap_or_else(|| ".".into())
 }
 
-/// The config file when `--config` is not given: `tiny-eye.yaml` in `$TINY_EYE_HOME`, else in
-/// `~/.tiny-eye` (the container sets `TINY_EYE_HOME=/data`).
+/// Used when `--config` is not given. The container sets `TINY_EYE_HOME=/data`.
 pub fn default_file() -> Result<PathBuf> {
     let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let dir = set("TINY_EYE_HOME").or_else(|| set("HOME").map(|h| h.join(".tiny-eye")));
@@ -40,11 +37,9 @@ pub fn folder_of(file: &Path) -> PathBuf {
     file.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// `{exe_dir}` → the binary's directory. The built-in default (`{exe_dir}/duckdb_ext`, where a
-/// release keeps them) also finds a clone's `.tools/duckdb_ext` (`make ext`) from a binary built
-/// in `target/<profile>/`, so no config file needs to name extensions. When neither exists, only
-/// the default falls back to DuckDB's own install; a path the operator set is kept, so a typo
-/// fails at start instead of downloading extensions.
+/// The default also finds a clone's `.tools/duckdb_ext` from a binary in `target/<profile>/`.
+/// When neither exists, only the default falls back to DuckDB's own install: a path the operator
+/// set is kept, so a typo fails at start instead of downloading extensions.
 fn resolve_extension_dir(raw: &str, is_default: bool) -> String {
     resolve_extension_dir_from(raw, is_default, &exe_dir())
 }
@@ -95,18 +90,16 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
-    /// Node id, unique among the nodes sharing `storage.url`. With `region` it names the node's
-    /// object prefix `<region>/<id>/`; empty falls back to the default.
+    /// Unique among the nodes sharing `storage.url`; the object prefix is `<region>/<id>/`.
+    /// Empty means the default.
     pub id: String,
-    /// Region label stamped on rows (one bucket per region, SPEC §12); first part of the node's
-    /// object prefix. Empty falls back to the default.
+    /// Stamped on rows (one bucket per region, SPEC §12). Empty means the default.
     pub region: String,
     /// Tenant stamped on rows (single tenant in v1).
     pub tenant: String,
 }
 
 impl Node {
-    /// This node's own prefix in object storage: `<region>/<id>`.
     pub fn prefix(&self) -> String {
         format!("{}/{}", self.region, self.id)
     }
@@ -163,17 +156,15 @@ pub struct S3 {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
-    /// A DuckDB file path, or `postgres:<libpq conninfo>` (then both fleet intervals must be `0s`:
-    /// a fleet publishes and reads catalog files).
+    /// A DuckDB file, or `postgres:<libpq conninfo>` (then both fleet intervals must be `0s`).
     pub url: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DuckDb {
-    /// `<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` stands for the directory
-    /// of the running binary. Empty = auto-install; so is the default when its directory is
-    /// missing. A directory set in config must exist.
+    /// `<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` is the binary's directory.
+    /// Empty, or a missing default, installs from the network. A directory you set must exist.
     pub extension_dir: String,
     pub threads: usize,
     pub memory_limit: String,
@@ -223,11 +214,9 @@ pub struct Coordinator {
     pub retention: Dur,
     /// How often retention runs.
     pub retention_interval: Dur,
-    /// A catalog snapshot is expired once a newer one has existed this long; only then are the
-    /// files no newer snapshot references deleted. At least `fleet.publish_interval + 3 ×
-    /// fleet.refresh_interval + query.timeout`, so a catalog copy another node may still be
-    /// reading never names a deleted file (readers drop a copy older than the smaller of their own
-    /// and the publisher's grace minus twice their refresh interval and their query timeout).
+    /// A catalog snapshot expires once a newer one has existed this long; only then are its files
+    /// deleted. At least `fleet.publish_interval + 3 × fleet.refresh_interval + query.timeout`, so
+    /// a catalog copy another node may still read never names a deleted file.
     pub snapshot_grace: Dur,
 }
 
@@ -236,19 +225,15 @@ pub struct Coordinator {
 pub struct Fleet {
     /// Publish a copy of this node's catalog to `_fleet/` in object storage this often; `0s` = never.
     pub publish_interval: Interval,
-    /// Look for the catalog copies of other nodes sharing `storage.url` this often and query their
-    /// data with this node's; `0s` = never. A refresh gives up the listing and downloads not done
-    /// within this time. Copies too old to be safe are skipped (see `coordinator.snapshot_grace`).
+    /// Look for other nodes' catalog copies this often and query their data too; `0s` = never.
+    /// A refresh gives up what is not done in this time. Copies too old to be safe are skipped.
     pub refresh_interval: Interval,
-    /// Local directory for downloaded catalog copies: they live in `<dir>/<node.id>/` (this node's
-    /// id), which is emptied at start.
+    /// Local directory for downloaded catalog copies, in `<dir>/<node.id>/`. Emptied at start.
     pub dir: String,
-    /// A catalog copy of another node that unpacks to more than this is refused (copies come from
-    /// shared storage and are not trusted).
+    /// A catalog copy that unpacks to more than this is refused (copies are not trusted).
     pub max_copy_bytes: ByteSize,
-    /// At most this many other nodes are attached; more are left out (and counted in
-    /// `fleet_errors`). Nodes already attached keep their place, then the rest by id. Bounds the
-    /// disk and the views a party that can write to shared storage can make this node use.
+    /// At most this many other nodes are attached: those attached keep their place, then the
+    /// rest by id. The others are left out and counted once in `fleet_errors`.
     pub max_nodes: u32,
 }
 
@@ -318,24 +303,20 @@ pub struct Dashboards {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Materialize {
-    /// Node-local DuckDB file holding materialized points; empty keeps them in memory (they are
-    /// derived data: losing them only means computing the uncovered range again).
+    /// Local DuckDB file for materialized points (derived data); empty keeps them in memory.
     pub path: String,
     /// Step of the stored points. A read whose step is a multiple of it uses them.
     pub resolution: Dur,
-    /// A step is stored once it is this old. A sample that arrives later than this for a stored
-    /// step makes the next tick recompute the stored steps from its timestamp on, so stored points
-    /// never miss accepted data; a larger value stores later and recomputes less often.
+    /// A step is stored once it is this old. A later sample for a stored step makes the next tick
+    /// recompute from it, so stored points never miss data.
     pub settle: Dur,
     /// At most this many panels are materialized; the rest are skipped with a warning. Bounds the
     /// store: `max_panels * max_points_per_panel * ~24 B`.
     pub max_panels: usize,
-    /// Stored points kept per panel. Past it the oldest steps are dropped (a read computes them
-    /// again), so a wide panel (many series per step) cannot grow the store without bound. A
-    /// panel that cannot hold at least 240 steps (1 h at 15 s) is not stored at all.
+    /// Stored points kept per panel; past it the oldest steps are dropped (reads compute them
+    /// again). A panel that cannot hold 240 steps (1 h at 15 s) is not stored.
     pub max_points_per_panel: u64,
-    /// Points one background slice may produce (computed and written in one statement). The
-    /// slice length adapts to the panel's width, so the working memory of a tick stays bounded.
+    /// Points one background slice may compute and write at once; bounds a tick's working memory.
     pub max_slice_points: u64,
 }
 
@@ -353,7 +334,6 @@ impl JsonSchema for ByteSize {
 }
 
 impl Serialize for ByteSize {
-    /// Back to the config grammar, in the largest exact unit (`64MB`, `1536KB`).
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let u = [("GB", 1u64 << 30), ("MB", 1 << 20), ("KB", 1 << 10)].into_iter().find(|(_, n)| self.0 > 0 && self.0.is_multiple_of(*n));
         s.serialize_str(&match u {
@@ -394,7 +374,6 @@ impl Dur {
         self.0.as_millis() as i64
     }
 
-    /// In the config grammar, as written in a file (`30s`, `10m`).
     pub fn text(&self) -> String {
         serde_json::to_value(self).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| format!("{}ms", self.ms()))
     }
@@ -410,7 +389,6 @@ impl JsonSchema for Dur {
 }
 
 impl Serialize for Dur {
-    /// Back to the config grammar, in the largest exact unit (`60s` → `1m`, `15d`).
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let ms = self.0.as_millis() as u64;
         let u = [("w", 604_800_000u64), ("d", 86_400_000), ("h", 3_600_000), ("m", 60_000), ("s", 1_000)]
@@ -474,8 +452,7 @@ impl<'de> Deserialize<'de> for Interval {
     }
 }
 
-/// Region and id name an object storage prefix (`<region>/<id>/`) and a manifest
-/// (`_fleet/<id>.json`): one path segment, never `_fleet`.
+/// Region and id name an object storage prefix and a manifest: one path segment, never `_fleet`.
 pub fn check_id(key: &str, v: &str) -> Result<()> {
     if v.is_empty()
         || v == "."
@@ -504,14 +481,29 @@ fn merge(base: &mut Value, over: Value) {
     }
 }
 
+/// Git keeps every version of the config file, so a secret the node sends (S3 keys, a catalog
+/// password) comes from a `TINY_EYE__*` variable instead.
+fn refuse_secrets(text: &str, file: &Path) -> Result<()> {
+    let own: Value = serde_norway::from_str(text).with_context(|| format!("parsing config {}", file.display()))?;
+    let at = |path: &[&str]| path.iter().try_fold(&own, |v, k| v.get(*k)).and_then(Value::as_str).unwrap_or("").to_string();
+    for (set, key) in [
+        (!at(&["storage", "s3", "access_key_id"]).is_empty(), "STORAGE__S3__ACCESS_KEY_ID"),
+        (!at(&["storage", "s3", "secret_access_key"]).is_empty(), "STORAGE__S3__SECRET_ACCESS_KEY"),
+        (PASSWORD.is_match(&at(&["catalog", "url"])), "CATALOG__URL"),
+    ] {
+        if set {
+            bail!("{} holds a secret: set TINY_EYE__{key} instead, and take it out of the file", file.display());
+        }
+    }
+    Ok(())
+}
+
 /// `postgres:host=… password=…` (the value bare or single-quoted, as libpq allows: `'a b\'c'`)
 /// or a postgres URL with user:password@.
 static PASSWORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r"(?i)(password\s*=\s*)(?:'(?:[^'\\]|\\.)*'?|\S+)|(://[^:/@]*:)[^@]+(@)").expect("static regex")
 });
 
-/// `url` with its password replaced by `<redacted>`: for every message that names the catalog
-/// (security #75).
 pub fn redact_url(url: &str) -> String {
     PASSWORD.replace_all(url, "${1}${2}<redacted>${3}").into_owned()
 }
@@ -523,22 +515,10 @@ impl Config {
         Self::load_text(Some(&text), file)
     }
 
-    /// As [`Config::load`], with `text` standing in for the content of `file` (`None`: no file yet).
-    /// A file never holds a secret the node sends (the S3 keys, a catalog password): git keeps
-    /// every version of it (CLAUDE.md principle 4), so they come from `TINY_EYE__*` variables.
+    /// As [`Config::load`], with `text` for the content of `file` (`None`: no file yet).
     pub fn load_text(text: Option<&str>, file: &Path) -> Result<Config> {
         if let Some(text) = text {
-            let own: Value = serde_norway::from_str(text).with_context(|| format!("parsing config {}", file.display()))?;
-            let at = |path: &[&str]| path.iter().try_fold(&own, |v, k| v.get(*k)).and_then(Value::as_str).unwrap_or("").to_string();
-            for (set, key) in [
-                (!at(&["storage", "s3", "access_key_id"]).is_empty(), "STORAGE__S3__ACCESS_KEY_ID"),
-                (!at(&["storage", "s3", "secret_access_key"]).is_empty(), "STORAGE__S3__SECRET_ACCESS_KEY"),
-                (PASSWORD.is_match(&at(&["catalog", "url"])), "CATALOG__URL"),
-            ] {
-                if set {
-                    bail!("{} holds a secret: set TINY_EYE__{key} instead, and take it out of the file", file.display());
-                }
-            }
+            refuse_secrets(text, file)?;
         }
         let env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k.starts_with(ENV_PREFIX)).collect();
         let mut cfg = Self::from_layers(text, &env).with_context(|| format!("config {}", file.display()))?;
@@ -546,8 +526,7 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Relative paths → under `dir`, so the data stays beside its config whichever directory the
-    /// node starts in. URLs (`s3://`, `postgres:`) and empty values ("in memory") are kept.
+    /// So the data stays beside its config, whichever directory the node starts in.
     fn rebase(&mut self, dir: &Path) {
         for p in [
             &mut self.storage.url,
@@ -593,7 +572,16 @@ impl Config {
                 serde_norway::from_str(val).unwrap_or(Value::String(val.clone()))
             };
         }
-        // Region and id name the node's object prefix: empty or null means "not set", never `//`.
+        Self::default_unset_node_names(&mut v, &defaults);
+        let mut cfg: Config = serde_norway::from_value(v).context("invalid configuration")?;
+        let default_ext = defaults.get("duckdb").and_then(|d| d.get("extension_dir")).and_then(Value::as_str);
+        cfg.duckdb.extension_dir = resolve_extension_dir(&cfg.duckdb.extension_dir, default_ext == Some(cfg.duckdb.extension_dir.as_str()));
+        cfg.check()?;
+        Ok(cfg)
+    }
+
+    /// Region and id name the node's object prefix: empty or null means "not set", never `//`.
+    fn default_unset_node_names(v: &mut Value, defaults: &Value) {
         for key in ["id", "region"] {
             let unset = |x: Option<&Value>| x.is_none_or(|x| x.is_null() || x.as_str().is_some_and(|s| s.trim().is_empty()));
             if unset(v.get("node").and_then(|n| n.get(key)))
@@ -602,11 +590,6 @@ impl Config {
                 node.insert(Value::String(key.into()), d.clone());
             }
         }
-        let mut cfg: Config = serde_norway::from_value(v).context("invalid configuration")?;
-        let default_ext = defaults.get("duckdb").and_then(|d| d.get("extension_dir")).and_then(Value::as_str);
-        cfg.duckdb.extension_dir = resolve_extension_dir(&cfg.duckdb.extension_dir, default_ext == Some(cfg.duckdb.extension_dir.as_str()));
-        cfg.check()?;
-        Ok(cfg)
     }
 
     fn check(&self) -> Result<()> {
@@ -619,9 +602,8 @@ impl Config {
                  and fleet.refresh_interval to 0s (a fleet needs the file catalog)"
             );
         }
-        // A reader drops a copy older than grace - 2 × refresh_interval - query.timeout; this keeps
-        // that cutoff at least publish_interval + refresh_interval (a copy is at most one publish
-        // interval old when listed, and a refresh takes at most one refresh interval), so a live
+        // A reader drops a copy older than grace - 2 × refresh - query.timeout. This keeps that
+        // above publish + refresh (a copy's age when listed, plus one refresh), so a live
         // publisher is never dropped.
         let need = f.publish_interval.0 + 3 * f.refresh_interval.0 + self.query.timeout.0;
         if self.coordinator.snapshot_grace.0 < need {
@@ -687,16 +669,14 @@ impl Config {
     pub fn warnings(&self) -> Vec<String> {
         let mut out = vec![];
         let (i, c, f) = (&self.ingest, &self.coordinator, &self.fleet);
-        // Rows of another node reach this one at most this late; a materialized step stored before
-        // they arrive is recomputed when they do (see fleet.rs), which costs a recompute each time.
-        let lag = i.flush_interval.0 + c.checkpoint_interval.0 + f.publish_interval.0 + f.refresh_interval.0;
-        if !f.refresh_interval.is_off() && self.materialize.settle.0 < lag {
+        let other_nodes_lag = i.flush_interval.0 + c.checkpoint_interval.0 + f.publish_interval.0 + f.refresh_interval.0;
+        if !f.refresh_interval.is_off() && self.materialize.settle.0 < other_nodes_lag {
             out.push(format!(
                 "materialize.settle ({}) is shorter than the worst-case lag of another node's rows (ingest.flush_interval + \
                  coordinator.checkpoint_interval + fleet.publish_interval + fleet.refresh_interval = {}): materialized panels \
                  store steps before every node's rows for them arrived and recompute them when the rows show up",
                 self.materialize.settle.text(),
-                Dur(lag).text()
+                Dur(other_nodes_lag).text()
             ));
         }
         out
@@ -707,8 +687,7 @@ impl Config {
     }
 }
 
-/// JSON Schema of the config file (for editors), with every default from config/default.yaml
-/// set as `default` so hover shows it. Written to schema/generated/config.schema.json.
+/// With every default from config/default.yaml, so an editor shows it on hover.
 pub fn json_schema() -> serde_json::Value {
     let mut schema = serde_json::to_value(schemars::schema_for!(Config)).expect("schema is JSON");
     let defaults: serde_json::Value = serde_norway::from_str(DEFAULT_YAML).expect("embedded defaults");
@@ -801,9 +780,7 @@ mod tests {
             format!("{dir}/duckdb_ext"),
             "the placeholder is the binary's directory"
         );
-        // The test binary has no duckdb_ext/ beside it: the default falls back to auto-install...
         assert_eq!(Config::from_layers(None, &[]).expect("defaults").duckdb.extension_dir, "", "a missing default falls back");
-        // ...but the same missing directory set by the operator is kept, so start fails on it.
         let env = [("TINY_EYE__DUCKDB__EXTENSION_DIR".to_string(), "{exe_dir}/duckdb_ext/".to_string())];
         assert_eq!(
             Config::from_layers(None, &env).expect("env").duckdb.extension_dir,
@@ -903,7 +880,7 @@ mod tests {
         assert!(!c.redacted_yaml().contains("s3cret"), "spaces around =");
     }
 
-    /// Security #75: a quoted libpq value may hold spaces; error messages must not print it.
+    /// A quoted libpq value may hold spaces; error messages must not print it.
     #[test]
     fn catalog_passwords_are_redacted_everywhere() {
         for url in [

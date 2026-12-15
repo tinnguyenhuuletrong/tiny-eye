@@ -28,6 +28,12 @@ DuckLake catalog → queried with TQS 3 (closed JSON schema compiled to DuckDB S
    assumptions in `crates/engine/tests/poc.rs`, the whole binary in `make e2e`, numbers in
    `make bench`. Results land in `docs/deep-dive/evidence/`.
 
+7. **Code tells its own story.** Clear names and small functions instead of comments. A comment
+   says only *why*, in at most 3 lines; no issue numbers, no history, no commented-out code.
+   `crates/server/tests/comments.rs` enforces it for Rust and web code (UI, examples, website),
+   with a comment budget per area that only goes down (CONTRIBUTING.md, principle 5).
+8. **Simple English.** Short sentences, common words: in code, docs, errors and commits.
+
 ## Commands
 
 `make help` lists everything. Usual loop: `make fmt lint test`. Before a PR: `make check`.
@@ -36,6 +42,7 @@ DuckLake catalog → queried with TQS 3 (closed JSON schema compiled to DuckDB S
 ## Conventions
 
 - Rust 2024, `cargo fmt` (max width 140), clippy `-D warnings`, `unsafe` forbidden.
+- Web code: one root `biome.json` (lint + format) for UI, website and examples: `make web-lint`, `make web-fmt`.
 - Every query string is a bound parameter; only validated identifiers/numbers are formatted.
 - Errors: `anyhow` with context at boundaries; HTTP maps to problem codes (SPEC §8.12).
 - Don't edit generated code (`target/**/out/*.rs`); edit the YAML.

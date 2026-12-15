@@ -1,5 +1,5 @@
-import { defineConfig } from "vite";
 import preact from "@preact/preset-vite";
+import { defineConfig } from "vite";
 
 // `npm run dev` serves the UI on :5173 and proxies the API to a running tiny-eye (TINY_EYE_URL).
 const target = process.env.TINY_EYE_URL || "http://127.0.0.1:7070";

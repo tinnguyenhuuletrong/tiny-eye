@@ -1,15 +1,6 @@
 //! `tiny-eye-bench`: ingest, storage, query and trace-lookup numbers for one machine.
-//!
-//!   tiny-eye-bench [--series 2000] [--hours 6] [--traces 20000] [--s3 http://127.0.0.1:19000] [--out report.md]
-//!
-//! Runs a real node in process behind its HTTP API (same code path as the binary), on local
-//! disk or on S3/MinIO, and writes a Markdown report. Phases:
-//!   1. remote-write backfill of `series` counters + gauges + a histogram, 4 concurrent clients
-//!   2. flush + checkpoint, bytes per sample (L0)
-//!   3. dashboard panels on L0 files, then compaction, panels and bytes per sample on L1
-//!   4. live data in the hot tail: the same panels over the last hour
-//!   5. OTLP traces in many flushes, then trace lookup by id before and after compaction
-//!      (with S3: GET requests counted from DuckDB's HTTP log)
+//! Runs a real node in process behind its HTTP API, on local disk or S3/MinIO, and writes a
+//! Markdown report.
 
 #![allow(clippy::unwrap_used)]
 
@@ -26,6 +17,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 const CAVEATS: &str = "\n**Caveats.** Synthetic counters rise linearly, so bytes per sample (0.4) is far below real data (the research measured ~6 B/sample on random walks; measure on real exporter data before sizing). L1 is slightly larger than L0 because compaction adds `positive_delta`. Panel timings are with warm DuckDB caches (`enable_external_file_cache`); the GET column is measured with caches off.\n";
+
+const ARRIVES_LIVE_MS: i64 = 10 * 60_000;
+/// Panels added for the "coverage after uptime" table.
+const COVERAGE_PANELS: usize = 2;
 
 struct Args {
     series: usize,
@@ -50,7 +45,7 @@ fn args() -> Args {
 fn run_panels(base: &str, md: &mut String, title: &str, from: i64, to: i64, step: &str, runs: usize) {
     writeln!(md, "\n### {title}\n\n| Panel | Points | p50 ms | p95 ms | max ms |\n| :--- | ---: | ---: | ---: | ---: |").unwrap();
     for (name, doc) in panels(from, to, step) {
-        let _ = query(base, &doc); // warm the caches once
+        let _warm_up = query(base, &doc);
         let mut ms = vec![];
         let mut points = 0;
         for _ in 0..runs {
@@ -64,8 +59,7 @@ fn run_panels(base: &str, md: &mut String, title: &str, from: i64, to: i64, step
     }
 }
 
-/// Register the timeseries panels as materialized, catch them up over the whole history (what the
-/// background loop does one step at a time), then read the full range raw and materialized.
+/// The catch-up does at once what the background loop does one step at a time.
 async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) -> Result<String> {
     let mut md = String::new();
     let docs: Vec<(&str, serde_json::Value)> = panels(0, 0, "60s").into_iter().filter(|(_, d)| d["kind"] == "timeseries").collect();
@@ -108,7 +102,7 @@ async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) ->
             mat_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         let Some(mat) = mat else { continue };
-        // The raw answer at the timestamps the materialized read uses: the aligned grid, plus `to`.
+        // Raw at the timestamps the materialized read uses: the aligned grid, plus `to`.
         let (f, to) = ((now - hours * 3_600_000 + step - 1) / step * step, now / step * step);
         q["time"] = serde_json::json!({"from": f, "to": to, "step": format!("{step}ms")});
         let mut raw = node.query_with(&q.to_string(), false).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -145,7 +139,6 @@ async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) ->
         )?;
     }
 
-    // Read cost against range: raw grows with the samples in range, materialized with the points.
     let (_, q1) = &docs[0];
     writeln!(
         md,
@@ -161,8 +154,7 @@ async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) ->
         writeln!(md, "| {h} h | {} s | {points} | {r50:.1} | {m50:.1} | {:.1}× |", step / 1000, r50 / m50)?;
     }
 
-    // Coverage after uptime: a panel's points start when it is first seen (no backfill), so a
-    // 6 h read gains in proportion to the hours stored. Same query shape, new keys (window 6m, 7m).
+    // Points start when a panel is first seen (no backfill). A new window gives a new key.
     writeln!(
         md,
         "\n### Coverage after uptime ({hours} h read of `sum by (job) (rate(…))`)\n\n\
@@ -175,9 +167,9 @@ async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) ->
     hour["queries"][0]["fn"]["window"] = "6m".into();
     all.push(("bench/hour".into(), hour.clone()));
     node.set_materialized(all.clone());
-    node.materialize_since(now - 3_600_000, now).await?; // only the new panel has no state yet
+    node.materialize_since(now - 3_600_000, now).await?;
     all.push(("bench/fresh".into(), fresh.clone()));
-    node.set_materialized(all); // registered, nothing stored yet
+    node.set_materialized(all);
     let step = default_step(hours);
     for (label, mut q) in [("0 h (just added)".to_string(), fresh), ("1 h".to_string(), hour), (format!("{hours} h"), q1.clone())] {
         q["time"] = serde_json::json!({"from": now - hours * 3_600_000, "to": now, "step": format!("{step}ms")});
@@ -185,8 +177,6 @@ async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) ->
         writeln!(md, "| {label} | {r50:.1} | {m50:.1} | {:.1}× |", r50 / m50)?;
     }
 
-    // Ad-hoc queries: the same query from another client (other id and title) uses the store;
-    // a different query (window 4m) does not.
     let mut same = q1.clone();
     same["id"] = "agent-question".into();
     same["title"] = "asked over MCP".into();
@@ -211,7 +201,6 @@ async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) ->
         writeln!(md, "| {label} | {:.1} | {} |", pct(&mut ms, 0.5), if used { "yes" } else { "no (computed raw)" })?;
     }
 
-    // Background cost and storage.
     let mut ticks = vec![];
     for k in 2..12 {
         let t = Instant::now();
@@ -230,19 +219,19 @@ async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) ->
          | Per panel per tick | {:.0} ms |\n\
          | Stored points / file size | {points} / {:.1} MB ({:.1} bytes per point) |",
         tick50 / 150.0,
-        tick50 / (docs.len() + 2) as f64,
+        tick50 / (docs.len() + COVERAGE_PANELS) as f64,
         bytes as f64 / 1e6,
         bytes as f64 / points.max(1) as f64,
-        n = docs.len() + 2 // the six above plus the two coverage panels
+        n = docs.len() + COVERAGE_PANELS
     )?;
 
-    // Memory: the process must not grow while the background task keeps running.
     let rss0 = rss_mb();
     let mut peak = rss0;
     let mut tick_ms = vec![];
-    for k in 12..252 {
+    let one_hour_of_ticks = 12..252;
+    for k in one_hour_of_ticks {
         let t = Instant::now();
-        node.materialize(now + k * 15_000).await?; // 240 more ticks: one hour of steps
+        node.materialize(now + k * 15_000).await?;
         tick_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         if k % 20 == 0 {
             peak = peak.max(rss_mb());
@@ -275,7 +264,7 @@ async fn materialized_panels(node: &Arc<Node>, t0: i64, now: i64, hours: i64) ->
     Ok(md)
 }
 
-/// Resident memory of this process in MB (`ps`, so it works on macOS and Linux).
+/// Through `ps`, so it works on macOS and Linux.
 fn rss_mb() -> f64 {
     std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
@@ -286,7 +275,7 @@ fn rss_mb() -> f64 {
         .map_or(0.0, |kb| kb / 1024.0)
 }
 
-/// p50 of 10 runs each, raw and materialized, and the number of points returned.
+/// Returns (raw p50, materialized p50, points).
 async fn time_both(node: &Arc<Node>, json: &str) -> (f64, f64, usize) {
     let (mut raw, mut mat) = (vec![], vec![]);
     let _ = node.query_with(json, false).await;
@@ -305,7 +294,7 @@ async fn time_both(node: &Arc<Node>, json: &str) -> (f64, f64, usize) {
     (pct(&mut raw, 0.5), pct(&mut mat, 0.5), points)
 }
 
-/// The step the engine picks when a query gives none (what the dashboard UI sends).
+/// The dashboard UI sends no step, so the engine picks this one.
 fn default_step(hours: i64) -> i64 {
     tqs::default_step_ms(hours * 3_600_000)
 }
@@ -326,7 +315,6 @@ async fn trace_lookups(node: &Arc<Node>, base: &str, ids: &[[u8; 16]], md: &mut 
             ms.push(m);
             n = p;
         }
-        // GETs for one lookup, from DuckDB's HTTP log (S3 only).
         let gets = if s3 {
             let id2 = id.clone();
             node.with_conn(move |c| {
@@ -402,7 +390,7 @@ async fn run(a: Args) -> Result<()> {
     let steps = a.hours * 3_600_000 / SCRAPE;
     let now = now_ms() / 60_000 * 60_000;
     let t0 = now - a.hours * 3_600_000;
-    let live_steps = 600_000 / SCRAPE; // the last 10 minutes arrive later, as live data
+    let live_steps = ARRIVES_LIVE_MS / SCRAPE;
 
     let mut md = String::new();
     writeln!(md, "# tiny-eye benchmark — {}\n", if a.s3.is_some() { "data on S3 (MinIO, same host)" } else { "data on local disk" })?;
@@ -418,7 +406,6 @@ async fn run(a: Args) -> Result<()> {
         a.hours
     )?;
 
-    // 1. Backfill
     println!("1. remote-write backfill: {} series × {} steps", sets.len(), steps - live_steps);
     let (samples, secs, mut lat) = backfill(&base, &sets, t0, 0..steps - live_steps, 4, 4);
     let rate = samples as f64 / secs;
@@ -429,7 +416,6 @@ async fn run(a: Args) -> Result<()> {
     )?;
     writeln!(md, "| {samples} | {secs:.1} | {rate:.0} | {:.1} | {:.1} |\n", pct(&mut lat, 0.5), pct(&mut lat, 0.99))?;
 
-    // 2. Flush + checkpoint
     let t = Instant::now();
     node.flush_now().await?;
     let flush_s = t.elapsed().as_secs_f64();
@@ -460,17 +446,14 @@ async fn run(a: Args) -> Result<()> {
     println!("   panels on L1");
     run_panels(&base, &mut qmd, &format!("{} h range, step 60 s, after compaction (L1)", a.hours), from, to, "60s", 10);
 
-    // 4. Live data in the hot tail
     let (live_samples, live_secs, _) = backfill(&base, &sets, t0, steps - live_steps..steps, 1, 4);
     println!("4. live: {live_samples} samples in {live_secs:.1} s stay in RAM; panels over the last hour");
     run_panels(&base, &mut qmd, "last 1 h, step 15 s, last 10 min only in the hot tail", now - 3_600_000, now, "15s", 10);
     md.push_str(&qmd);
 
-    // 5. Materialized panels: the same timeseries panels, stored and read back.
     println!("5. materialized panels");
     md.push_str(&materialized_panels(&node, t0, now, a.hours).await?);
 
-    // 6. Traces
     println!("6. traces: {} traces × 6 spans in 11 flushes", a.traces);
     let mut rng = StdRng::seed_from_u64(7);
     let mut ids = vec![];

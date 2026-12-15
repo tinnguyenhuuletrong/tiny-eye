@@ -1,5 +1,4 @@
-//! The ingest write path: rows -> sorted Arrow batch -> ZSTD Parquet -> PUT, then a
-//! commit envelope written with If-None-Match. No DuckDB on this path.
+//! The ingest write path, without DuckDB: rows -> sorted Arrow -> ZSTD Parquet -> PUT -> commit.
 
 use crate::synth::{Sample, Span};
 pub const TENANT: &str = "default";
@@ -30,7 +29,6 @@ pub fn series_id(region: &str, metric: &str, canonical_labels: &str) -> u64 {
 pub enum SpanLayout {
     /// Concept layout: sorted by (trace_id, start), SBBF bloom filter on trace_id.
     TraceSortedBloom,
-    /// Same sort, no bloom filter: isolates what the bloom filter buys.
     TraceSortedNoBloom,
     /// v5 spec layout: sorted by (service_name, trace_id, start), bloom on trace_id.
     ServiceFirstBloom,
@@ -81,8 +79,7 @@ pub fn span_batch(spans: &mut [Span], layout: SpanLayout) -> Result<RecordBatch>
     Ok(RecordBatch::try_new(schema, cols)?)
 }
 
-/// Raw points carry `value` only. `positive_delta` stays NULL until the compactor, the
-/// single writer for a partition, computes it (concept decision D2).
+/// `positive_delta` stays NULL until the compactor, a partition's single writer, computes it.
 pub fn point_batch(samples: &mut [Sample]) -> Result<RecordBatch> {
     samples.sort_by_key(|s| (s.series_id, s.ts_ms));
     let schema = Arc::new(Schema::new(vec![

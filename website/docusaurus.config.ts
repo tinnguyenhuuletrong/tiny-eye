@@ -33,10 +33,7 @@ const config: Config = {
   staticDirectories: ["static", "../docs/assets"],
   themes: [
     "@docusaurus/theme-mermaid",
-    [
-      "@easyops-cn/docusaurus-search-local",
-      { hashed: true, docsDir: "../docs", docsRouteBasePath: "/docs", indexBlog: false },
-    ],
+    ["@easyops-cn/docusaurus-search-local", { hashed: true, docsDir: "../docs", docsRouteBasePath: "/docs", indexBlog: false }],
   ],
 
   i18n: { defaultLocale: "en", locales: ["en"] },

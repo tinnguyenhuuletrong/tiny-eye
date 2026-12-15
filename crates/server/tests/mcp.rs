@@ -52,7 +52,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().http_status_as_error(false).build().into()
 }
 
-/// POST /mcp; returns the status and the body (JSON, or Null when empty).
+/// The body is `Null` when empty.
 fn post(url: &str, token: Option<&str>, origin: Option<&str>, msg: &Value) -> (u16, Value) {
     let mut r = agent().post(&format!("{url}/mcp")).header("Content-Type", "application/json");
     if let Some(t) = token {
@@ -85,8 +85,7 @@ fn now_ns() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64
 }
 
-/// One span and one error log line of `TRACE`, sent as OTLP/HTTP protobuf.
-fn ingest(url: &str) {
+fn ingest_one_span_and_one_error_log(url: &str) {
     let ns = now_ns();
     let res = Some(Resource {
         attributes: vec![KeyValue {
@@ -146,14 +145,13 @@ async fn an_agent_works_over_http() {
     let n = start().await;
     let (url, dash_dir) = (n.url.clone(), n.dash_dir.clone());
     tokio::task::spawn_blocking(move || {
-        ingest(&url);
+        ingest_one_span_and_one_error_log(&url);
 
         let init = rpc(&url, "q-token", "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}));
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         assert!(init["result"]["instructions"].as_str().unwrap().contains("discover_telemetry_catalog"));
         assert!(init["result"]["capabilities"]["resources"].is_object());
 
-        // Tools by scope: a query token does not see save_panel, an admin token does.
         let names = |token: &str| -> Vec<String> {
             rpc(&url, token, "tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
         };
@@ -164,7 +162,6 @@ async fn an_agent_works_over_http() {
         assert!(!q.contains(&"save_panel".to_string()));
         assert!(names("a-token").contains(&"save_panel".to_string()));
 
-        // Shortcuts on the ingested telemetry.
         let (err, text) = call(&url, "q-token", "get_trace_waterfall", json!({"trace_id": TRACE}));
         assert!(!err && text.starts_with("<data status=\"200\">") && text.contains("POST /pay"), "{text}");
         let (err, text) = call(&url, "q-token", "search_logs", json!({"text": "provider", "min_severity": 17, "service": "mcp-svc"}));
@@ -173,14 +170,12 @@ async fn an_agent_works_over_http() {
         assert!(!err && text.contains("card provider timeout"), "no filters at all is a valid search: {text}");
         let (err, text) = call(&url, "q-token", "search_logs", json!({"text": "nothing like this"}));
         assert!(!err && !text.contains("card provider"), "{text}");
-        // The API's validation reaches the agent as a tool error with the problem's path.
         let (err, text) = call(&url, "q-token", "run_tqs", json!({"tqs": "3", "id": "x", "kind": "timeseries"}));
-        assert!(err && text.starts_with("<data status=\"400\">"), "{text}");
+        assert!(err && text.starts_with("<data status=\"400\">"), "the API's validation is a tool error: {text}");
         let (err, text) = call(&url, "q-token", "get_dashboard", json!({"id": "../etc"}));
         assert!(err && text.contains("must be 1 to 128"), "{text}");
 
-        // MCP Apps: the result tools point at the view, which the resource serves, and their
-        // answers carry the data for it. A binary built without the web UI advertises no view.
+        // A binary built without the web UI advertises no MCP App view.
         let tools = rpc(&url, "q-token", "tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
         let meta = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap()["_meta"].clone();
         let raw = json!({"name": "get_trace_waterfall", "arguments": {"trace_id": TRACE}});
@@ -211,7 +206,6 @@ async fn an_agent_works_over_http() {
             assert_eq!(view["error"]["code"], -32002);
         }
 
-        // save_panel: refused to a query token (not even listed), done for an admin token.
         let panel = json!({"ui": {"display": "logs"}, "query": {"tqs": "3", "id": "pay-errors", "kind": "log_search", "time": {"from": "-15m"},
                            "search": {"logs": [{"field": "severity_number", "op": ">=", "value": 17}]}, "limit": 20}});
         let v = rpc(&url, "q-token", "tools/call", json!({"name": "save_panel", "arguments": {"id": "shop", "panel_id": "pay-errors", "panel": panel}}));
@@ -228,8 +222,7 @@ async fn an_agent_works_over_http() {
         assert!(!err, "a new dashboard is created");
         assert!(dash_dir.join("new-board.yaml").exists());
 
-        // A dashboard file that appeared after the start (a `git pull`): the panel is added to
-        // it, never written over it.
+        // A dashboard file that appeared after the start, as after a `git pull`.
         let mut late = std::fs::read_to_string(dash_dir.join("shop.yaml")).unwrap();
         late = late.replacen("id: shop", "id: late", 1);
         std::fs::write(dash_dir.join("late.yaml"), &late).unwrap();
@@ -240,7 +233,6 @@ async fn an_agent_works_over_http() {
         let after = serde_norway::from_str::<Value>(&std::fs::read_to_string(dash_dir.join("late.yaml")).unwrap()).unwrap();
         assert_eq!(after["panels"].as_array().unwrap().len(), before + 1, "the file's {before} panels are kept");
 
-        // Resources: the docs and every dashboard.
         let res = rpc(&url, "q-token", "resources/list", json!({}));
         let uris: Vec<&str> = res["result"]["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();
         assert!(uris.contains(&"tiny-eye://docs/query-cookbook") && uris.contains(&"tiny-eye://dashboards/shop"), "{uris:?}");
@@ -251,7 +243,6 @@ async fn an_agent_works_over_http() {
         let missing = rpc(&url, "q-token", "resources/read", json!({"uri": "tiny-eye://dashboards/nope"}));
         assert_eq!(missing["error"]["code"], -32002);
 
-        // Transport guards.
         let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
         assert_eq!(post(&url, None, None, &ping).0, 401, "no token");
         assert_eq!(post(&url, Some("i-token"), None, &ping).0, 403, "an ingest token cannot read");

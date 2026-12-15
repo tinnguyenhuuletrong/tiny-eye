@@ -21,8 +21,7 @@ pub struct QueryOutput {
     pub id: String,
     /// This node's own lake snapshot.
     pub snapshot_id: i64,
-    /// Age of the oldest other-node catalog copy the query read; 0 when the node is alone (its
-    /// own hot tail is part of every read: rows are visible once acknowledged).
+    /// Age of the oldest other-node catalog copy read; 0 when alone (own rows are always fresh).
     pub freshness_s: f64,
     pub series: Vec<SeriesOut>,
     pub rows: Vec<BTreeMap<String, String>>,
@@ -35,7 +34,6 @@ pub struct QueryOutput {
 
 #[derive(Debug)]
 pub enum QueryError {
-    /// Every problem in the document (SPEC §8.12).
     Invalid(Vec<tqs::Problem>),
     Failed(anyhow::Error),
 }
@@ -100,7 +98,6 @@ impl Node {
         self.metrics.queries.fetch_add(1, Ordering::Relaxed);
         let mat = if use_materialized && doc.kind == tqs::Kind::Timeseries { self.materialized_panel(json, r.step_ms) } else { None };
         let res = self.cfg.materialize.resolution.ms();
-        // This node's rows are all visible (hot tail); other nodes' only as of their catalog copies.
         let freshness_s = self.fleet_freshness_s(now_ms());
         let res = self
             .with_conn(move |conn| {
@@ -190,7 +187,6 @@ impl Node {
                 let label_keys = text_list(r.get(2)?);
                 metrics.push(CatalogMetric { name: r.get(0)?, r#type: r.get(3)?, series: r.get(1)?, label_keys, label_values: BTreeMap::new() });
             }
-            // A bounded sample of values per (metric, label) for pickers.
             let mut stmt = conn.prepare(&format!(
                 "SELECT metric_name, k, list_sort(list(DISTINCT v))[1:{VALUES_PER_LABEL}]
                  FROM (SELECT metric_name, unnest(map_keys(labels)) AS k, unnest(map_values(labels)) AS v FROM metrics_series)

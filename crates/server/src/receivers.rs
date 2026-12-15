@@ -1,5 +1,4 @@
-//! Ingest protocols → engine rows (SPEC §5.1 step 1): Prometheus remote-write 1.0,
-//! OTLP/HTTP (protobuf or JSON) for metrics, traces and logs, and Loki push (JSON).
+//! Ingest protocols to engine rows (SPEC §5.1 step 1).
 
 use anyhow::{Context, Result, bail};
 use engine::Rows;
@@ -12,24 +11,20 @@ use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value};
 use opentelemetry_proto::tonic::metrics::v1::{AggregationTemporality, metric::Data, number_data_point};
 use prost::Message;
 
-/// Metric types stored in `metrics_series.metric_type`.
 pub const TYPE_UNKNOWN: u8 = 0;
 pub const TYPE_COUNTER: u8 = 1;
 pub const TYPE_GAUGE: u8 = 2;
 pub const TYPE_HISTOGRAM: u8 = 3;
 pub const TYPE_SUMMARY: u8 = 4;
 
-/// Prometheus' staleness marker (a specific NaN payload).
-const STALE_NAN: u64 = 0x7ff0_0000_0000_0002;
-/// OTLP `DataPointFlags.FLAG_NO_RECORDED_VALUE`.
-const NO_RECORDED_VALUE: u32 = 1;
+const PROMETHEUS_STALE_NAN: u64 = 0x7ff0_0000_0000_0002;
+const OTLP_FLAG_NO_RECORDED_VALUE: u32 = 1;
 
-/// Attribute keys whose values are replaced at ingest (SPEC §11). A key matches when it is one
-/// of these or ends with one after `.`, `_` or `-` (header names use `-`: `x-api-key`).
+/// SPEC §11. A key also matches when it ends with one of these after `.`, `_` or `-`.
 const SECRET_KEYS: &[&str] = &["authorization", "cookie", "password", "passwd", "token", "api_key", "apikey", "secret"];
 
 fn is_secret(key: &str) -> bool {
-    // `accessToken` → `access_token`, `X-Api-Key` → `x_api_key`: one separator for every style.
+    // `accessToken` → `access_token`, `X-Api-Key` → `x_api_key`.
     let mut k = String::with_capacity(key.len() + 4);
     let mut prev_lower = false;
     for c in key.chars() {
@@ -46,7 +41,6 @@ fn redact(key: &str, value: String) -> String {
     if is_secret(key) { "<redacted>".into() } else { value }
 }
 
-/// A nested value with every secret-named key inside it redacted (security #77).
 fn scrub(v: &any_value::Value) -> any_value::Value {
     use any_value::Value::{ArrayValue, KvlistValue, StringValue};
     let any = |a: &AnyValue, secret: bool| AnyValue {
@@ -67,10 +61,9 @@ fn scrub(v: &any_value::Value) -> any_value::Value {
     }
 }
 
-/// Runs ingest decoding (decompress, parse, build rows: many times a body's size in memory and
-/// CPU) off the async workers, at most one per CPU at a time (security #74). The permit moves
-/// into the blocking task, so a client that disconnects does not free it while the work runs.
-/// `Err`: the task could not run (an internal error, not the client's).
+/// Decoding costs many times a body's size, so at most one runs per CPU. The permit moves into
+/// the task: a client that disconnects does not free it while the work runs.
+/// `Err` is an internal error, not the client's.
 pub async fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
     static DECODES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| {
         std::sync::Arc::new(tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())))
@@ -83,10 +76,10 @@ pub async fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) 
     .await?)
 }
 
-/// Largest decompressed request body: no more than a client may send uncompressed (security #74).
+/// No more than a client may send uncompressed.
 pub const MAX_DECOMPRESSED: usize = crate::BODY_LIMIT;
 
-/// Snappy block decode with the declared length checked before allocating.
+/// The declared length is checked before allocating.
 fn snappy(body: &[u8]) -> Result<Vec<u8>> {
     let n = snap::raw::decompress_len(body).context("snappy header")?;
     if n > MAX_DECOMPRESSED {
@@ -95,7 +88,6 @@ fn snappy(body: &[u8]) -> Result<Vec<u8>> {
     snap::raw::Decoder::new().decompress_vec(body).context("snappy body")
 }
 
-/// Request bodies may be gzip-compressed (OTLP/HTTP `Content-Encoding: gzip`).
 pub fn decompress(encoding: Option<&str>, body: &[u8]) -> Result<Vec<u8>> {
     match encoding {
         Some("gzip") => {
@@ -112,8 +104,6 @@ pub fn decompress(encoding: Option<&str>, body: &[u8]) -> Result<Vec<u8>> {
         Some(e) => bail!("unsupported Content-Encoding {e:?}"),
     }
 }
-
-// ---------------------------------------------------------------- shared metric helpers
 
 struct MetricSink<'a> {
     rows: &'a mut Rows,
@@ -133,7 +123,7 @@ impl MetricSink<'_> {
             labels,
             ..Default::default()
         });
-        let is_stale = value.to_bits() == STALE_NAN;
+        let is_stale = value.to_bits() == PROMETHEUS_STALE_NAN;
         self.rows.points.push(MetricsPointsRow {
             series_id: id,
             timestamp_ms: ts_ms,
@@ -144,7 +134,7 @@ impl MetricSink<'_> {
     }
 }
 
-/// Prometheus label-name rules: `[a-zA-Z_][a-zA-Z0-9_]*`.
+/// `[a-zA-Z_][a-zA-Z0-9_]*`, as Prometheus wants.
 pub fn sanitize_label(k: &str) -> String {
     let mut s: String = k.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
     if s.chars().next().is_none_or(|c| c.is_ascii_digit()) {
@@ -153,7 +143,7 @@ pub fn sanitize_label(k: &str) -> String {
     s
 }
 
-/// Metric-name rules: `[a-zA-Z_:][a-zA-Z0-9_:]*`.
+/// `[a-zA-Z_:][a-zA-Z0-9_:]*`, as Prometheus wants.
 pub fn sanitize_metric(k: &str) -> String {
     let mut s: String = k.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == ':' { c } else { '_' }).collect();
     if s.chars().next().is_none_or(|c| c.is_ascii_digit()) {
@@ -161,8 +151,6 @@ pub fn sanitize_metric(k: &str) -> String {
     }
     s
 }
-
-// ---------------------------------------------------------------- Prometheus remote-write 1.0
 
 #[derive(Clone, PartialEq, Message)]
 pub struct WriteRequest {
@@ -194,8 +182,7 @@ pub struct Sample {
     pub timestamp: i64,
 }
 
-/// Snappy-compressed `WriteRequest` → rows. `__name__` is the metric; empty labels are dropped
-/// (an empty label value is the same as an absent label, SPEC §4.3).
+/// An empty label value is the same as an absent label (SPEC §4.3).
 pub fn prom_remote_write(body: &[u8], tenant: &str, region: &str) -> Result<Rows> {
     let raw = snappy(body).context("remote-write body is not snappy block format")?;
     let req = WriteRequest::decode(raw.as_slice()).context("remote-write body is not a WriteRequest")?;
@@ -221,12 +208,10 @@ pub fn prom_remote_write(body: &[u8], tenant: &str, region: &str) -> Result<Rows
     Ok(rows)
 }
 
-/// Encode a `WriteRequest` the way Prometheus sends it (tests, benchmarks).
+/// The way Prometheus sends it, for tests and benchmarks.
 pub fn encode_remote_write(req: &WriteRequest) -> Vec<u8> {
     snap::raw::Encoder::new().compress_vec(&req.encode_to_vec()).expect("snappy encode")
 }
-
-// ---------------------------------------------------------------- OTLP
 
 fn any_to_string(v: &Option<AnyValue>) -> String {
     match v.as_ref().and_then(|v| v.value.as_ref()) {
@@ -264,16 +249,13 @@ fn decode<T: Message + Default + serde::de::DeserializeOwned>(content_type: Opti
     }
 }
 
-/// OTLP metrics → Prometheus-shaped series (the shape TQS reproduces PromQL on):
-/// `job`/`instance` from `service.name`/`service.instance.id`; monotonic cumulative sums get
-/// `_total`; histograms become `_bucket{le}` (cumulative) + `_sum` + `_count`; summaries
-/// `{quantile}` + `_sum` + `_count`. Delta temporality and exponential histograms are counted
-/// in the returned `skipped`.
+/// Prometheus-shaped series, since TQS reproduces PromQL on that shape. Returns the rows and the
+/// count of skipped points: delta temporality and exponential histograms.
 pub fn otlp_metrics(content_type: Option<&str>, body: &[u8], tenant: &str, region: &str) -> Result<(Rows, usize)> {
     Ok(metrics_rows(&decode(content_type, body)?, tenant, region))
 }
 
-/// [`otlp_metrics`] on a decoded request (OTLP/gRPC hands over the message itself).
+/// OTLP/gRPC hands over the decoded message.
 pub fn metrics_rows(req: &ExportMetricsServiceRequest, tenant: &str, region: &str) -> (Rows, usize) {
     let mut rows = Rows::default();
     let mut skipped = 0;
@@ -304,12 +286,11 @@ pub fn metrics_rows(req: &ExportMetricsServiceRequest, tenant: &str, region: &st
                     }
                     l
                 };
-                // OTLP's "no recorded value" flag is the push-side staleness marker: the series ended
-                // (a process exited, a pod went away). It becomes the same marker remote-write uses,
-                // so queries stop carrying the last value forward.
-                let stale = |flags: u32| flags & NO_RECORDED_VALUE != 0;
+                // The push side's staleness marker: the series ended. Queries then stop carrying
+                // the last value forward, as with remote-write.
+                let stale = |flags: u32| flags & OTLP_FLAG_NO_RECORDED_VALUE != 0;
                 let num = |flags: u32, v: &Option<number_data_point::Value>| match v {
-                    _ if stale(flags) => f64::from_bits(STALE_NAN),
+                    _ if stale(flags) => f64::from_bits(PROMETHEUS_STALE_NAN),
                     Some(number_data_point::Value::AsDouble(d)) => *d,
                     Some(number_data_point::Value::AsInt(i)) => *i as f64,
                     None => f64::NAN,
@@ -344,7 +325,7 @@ pub fn metrics_rows(req: &ExportMetricsServiceRequest, tenant: &str, region: &st
                             let l = labels_of(&p.attributes);
                             let t = ms(p.time_unix_nano);
                             if stale(p.flags) {
-                                let marker = f64::from_bits(STALE_NAN);
+                                let marker = f64::from_bits(PROMETHEUS_STALE_NAN);
                                 for le in p.explicit_bounds.iter().map(|b| fmt_le(*b)).chain(["+Inf".to_string()]) {
                                     let mut lb = l.clone();
                                     lb.insert("le".into(), le);
@@ -389,7 +370,7 @@ pub fn metrics_rows(req: &ExportMetricsServiceRequest, tenant: &str, region: &st
     (rows, skipped)
 }
 
-/// Prometheus formats `le`/`quantile` like Go's `strconv.FormatFloat(f, 'g', -1, 64)` for these values.
+/// Matches Prometheus, which uses Go's `strconv.FormatFloat(f, 'g', -1, 64)` for these values.
 fn fmt_le(v: f64) -> String {
     if v.is_infinite() { "+Inf".into() } else { format!("{v}") }
 }
@@ -398,7 +379,6 @@ pub fn otlp_traces(content_type: Option<&str>, body: &[u8]) -> Result<Rows> {
     Ok(traces_rows(&decode(content_type, body)?))
 }
 
-/// [`otlp_traces`] on a decoded request.
 pub fn traces_rows(req: &ExportTraceServiceRequest) -> Rows {
     let mut rows = Rows::default();
     for rs in &req.resource_spans {
@@ -441,8 +421,7 @@ fn severity_text_of(n: u8) -> &'static str {
     }
 }
 
-/// Fill the derived columns of a log row: severity text (if absent) and the pattern hash.
-fn finish_log(mut row: LogsRow) -> LogsRow {
+fn fill_derived_log_columns(mut row: LogsRow) -> LogsRow {
     if row.severity_text.is_empty() {
         row.severity_text = severity_text_of(row.severity_number).into();
     }
@@ -455,7 +434,6 @@ pub fn otlp_logs(content_type: Option<&str>, body: &[u8]) -> Result<Rows> {
     Ok(logs_rows(&decode(content_type, body)?))
 }
 
-/// [`otlp_logs`] on a decoded request.
 pub fn logs_rows(req: &ExportLogsServiceRequest) -> Rows {
     let mut rows = Rows::default();
     for rl in &req.resource_logs {
@@ -464,7 +442,7 @@ pub fn logs_rows(req: &ExportLogsServiceRequest) -> Rows {
         for sl in &rl.scope_logs {
             for l in &sl.log_records {
                 let ts = if l.time_unix_nano > 0 { l.time_unix_nano } else { l.observed_time_unix_nano };
-                rows.logs.push(finish_log(LogsRow {
+                rows.logs.push(fill_derived_log_columns(LogsRow {
                     timestamp_ns: ts as i64,
                     service_name: svc.clone(),
                     severity_number: l.severity_number.clamp(0, 255) as u8,
@@ -481,8 +459,6 @@ pub fn logs_rows(req: &ExportLogsServiceRequest) -> Rows {
     }
     rows
 }
-
-// ---------------------------------------------------------------- Loki push (JSON)
 
 #[derive(serde::Deserialize)]
 struct LokiPush {
@@ -525,7 +501,7 @@ pub fn loki_push(body: &[u8]) -> Result<Rows> {
                 .map(|m| m.iter().map(|(k, x)| (k.clone(), redact(k, x.as_str().unwrap_or_default().to_string()))).collect())
                 .unwrap_or_default();
             let tid = meta.get("trace_id").and_then(|h| hex16(h));
-            rows.logs.push(finish_log(LogsRow {
+            rows.logs.push(fill_derived_log_columns(LogsRow {
                 timestamp_ns: ts,
                 service_name: svc.clone(),
                 severity_number: level_number(&level),
@@ -558,7 +534,6 @@ mod tests {
 
     use opentelemetry_proto::tonic::common::v1::KeyValueList;
 
-    /// Security #74: a small gzip body could expand to 4x the request limit before decoding.
     #[test]
     fn gzip_cannot_expand_past_the_body_limit() {
         use std::io::Write;
@@ -572,7 +547,6 @@ mod tests {
         assert!(decompress(Some("gzip"), &body).is_err(), "expands past BODY_LIMIT, so it is refused");
     }
 
-    /// Security #77: header-style keys use `-`, and secrets can sit inside nested values.
     #[test]
     fn redaction_covers_header_keys_and_nested_values() {
         for k in [
@@ -612,7 +586,10 @@ mod tests {
                     Label { name: "job".into(), value: "api".into() },
                     Label { name: "empty".into(), value: "".into() },
                 ],
-                samples: vec![Sample { value: 1.0, timestamp: 1000 }, Sample { value: f64::from_bits(STALE_NAN), timestamp: 2000 }],
+                samples: vec![
+                    Sample { value: 1.0, timestamp: 1000 },
+                    Sample { value: f64::from_bits(PROMETHEUS_STALE_NAN), timestamp: 2000 },
+                ],
             }],
         };
         let rows = prom_remote_write(&encode_remote_write(&req), "t", "r").expect("decode");
@@ -624,7 +601,6 @@ mod tests {
 
     #[test]
     fn otlp_no_recorded_value_is_a_staleness_marker() {
-        // A pusher marks a series as ended (the process exited) with FLAG_NO_RECORDED_VALUE.
         let body = serde_json::json!({"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "machine"}}]},
             "scopeMetrics": [{"metrics": [
               {"name": "process.cpu.utilization", "gauge": {"dataPoints": [
@@ -635,8 +611,8 @@ mod tests {
         let (rows, _) = otlp_metrics(Some("application/json"), body.to_string().as_bytes(), "t", "r").expect("decode");
         let stale: Vec<bool> = rows.points.iter().map(|p| p.is_stale).collect();
         assert_eq!(stale[..2], [false, true], "the flagged gauge point is a staleness marker");
-        // histogram: le=0.1, le=1, le=+Inf, _count, _sum
-        assert_eq!(rows.points.len(), 2 + 5);
+        let histogram_points = ["le=0.1", "le=1", "le=+Inf", "_count", "_sum"].len();
+        assert_eq!(rows.points.len(), 2 + histogram_points);
         assert!(rows.points[2..].iter().all(|p| p.is_stale && p.value.is_nan()));
     }
 

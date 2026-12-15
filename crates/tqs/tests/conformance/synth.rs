@@ -1,9 +1,6 @@
-//! Synthetic telemetry with known ground truth.
-//!
-//! Traces cross regions (gateway/checkout in us-east call payment/ledger in eu-west)
-//! and some straddle a flush boundary, which are the two cases a trace store gets wrong.
-//! Counters have resets, and the generator keeps every sample so the true increase is
-//! known even after an ingest node "crashes" and loses its unflushed batch.
+//! Synthetic telemetry with known ground truth. Traces cross regions and some straddle a flush
+//! boundary: the two cases a trace store gets wrong. Counters reset, and every sample is kept
+//! so the true increase is known even after a node loses its unflushed batch.
 
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 

@@ -1,6 +1,5 @@
-//! Prometheus as the reference implementation: the fixtures are imported into a TSDB
-//! with `promtool tsdb create-blocks-from openmetrics`, a Prometheus serves them, and each
-//! test case's PromQL result is compared point by point with the TQS result.
+//! Prometheus as the reference: `promtool` imports the fixtures into a TSDB, a Prometheus
+//! serves them, and each case's PromQL result is compared point by point with TQS.
 
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;

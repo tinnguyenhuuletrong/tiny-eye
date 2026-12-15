@@ -1,11 +1,7 @@
-//! Deterministic fixtures for the TQS suite, shaped like Margince's own `/metrics`
-//! (AI-call counters by provider/task/outcome, a latency histogram with Margince's
-//! bounds, queue-depth gauges), plus spans and logs with known edge cases.
-//!
-//! Every edge case is planted on purpose and named here, so a test failure points at it:
-//! counter reset, a series that starts late, one that stops, missing scrapes, jittered
-//! timestamps, a label value with a quote, a provider with no error series, a histogram
-//! whose p99 falls in the +Inf bucket, a histogram reset, a trace with a lost parent span.
+//! Deterministic fixtures shaped like Margince's own `/metrics`, plus spans and logs. Each edge
+//! case is planted on purpose, so a failure points at it: counter reset, a series that starts
+//! late, one that stops, missing scrapes, jittered timestamps, a quote in a label value, a
+//! provider with no error series, a p99 in the +Inf bucket, a histogram reset, a lost parent span.
 
 use crate::synth::{self, Span};
 use crate::write;
@@ -64,7 +60,6 @@ pub fn metrics() -> Vec<Series> {
     let mut rng = StdRng::seed_from_u64(42);
     let mut out = vec![];
     let end = T0 + SPAN_MS;
-    // Counters.
     for provider in ["anthropic", "openai"] {
         let model = if provider == "anthropic" { "sonnet" } else { "gpt" };
         for task in ["summarize", "classify", "draft", "quote\"d"] {
@@ -107,7 +102,6 @@ pub fn metrics() -> Vec<Series> {
             }
         }
     }
-    // Histogram with Margince's latency bounds.
     for provider in ["anthropic", "openai"] {
         for task in ["summarize", "classify", "draft"] {
             let slow = (provider, task) == ("openai", "draft"); // half the calls exceed 10 s
@@ -163,7 +157,6 @@ pub fn metrics() -> Vec<Series> {
             });
         }
     }
-    // Gauges.
     for queue in ["default", "ai", "mail", "sweep"] {
         let to = if queue == "sweep" { T0 + 70 * 60_000 } else { end };
         let mut v: f64 = rng.random_range(0..50) as f64;
@@ -265,22 +258,24 @@ pub fn load_metrics(conn: &Connection, series: &[Series], dir: &std::path::Path)
     load(conn, "metrics_points", &pts, dir, ", false AS is_stale")
 }
 
+pub const SPAN_KIND_INTERNAL: u8 = 1;
+const SPAN_KIND_SERVER: u8 = 2;
+const SPAN_KIND_CLIENT: u8 = 3;
+
 pub fn span_kind(s: &Span) -> u8 {
     match (s.parent_span_id, s.name) {
-        (None, _) => 2,                         // server
-        (_, n) if n.starts_with("SELECT") => 3, // client
-        _ => 1,                                 // internal
+        (None, _) => SPAN_KIND_SERVER,
+        (_, n) if n.starts_with("SELECT") => SPAN_KIND_CLIENT,
+        _ => SPAN_KIND_INTERNAL,
     }
 }
 
-/// Spans: synth traces in [T0, T0 + 3 min) shifted to the 2 h fixture range, with one
-/// planted orphan (a trace whose checkout span was lost).
+/// One planted orphan: a trace whose checkout span was lost.
 pub fn spans() -> (Vec<Span>, [u8; 16]) {
     let mut all = synth::traces(3_000, 5);
     let mut rng = StdRng::seed_from_u64(9);
     for s in all.iter_mut() {
-        // synth::traces spreads roots over 3 min; move each whole trace (same shift for
-        // all its spans, keyed by trace id) somewhere in the 2 h fixture range.
+        // One shift per trace id spreads the 3 min of synth traces over the 2 h range.
         let offset = (s.trace_id[0] as i64 * 256 + s.trace_id[1] as i64) * (SPAN_MS - 600_000) / 65_536;
         s.start_ns += (T0 + offset - synth::T0_MS) * 1_000_000;
         if rng.random_bool(0.02) {
@@ -321,8 +316,7 @@ pub fn severity_text(n: u8) -> &'static str {
     }
 }
 
-/// Deterministic masking (versioned): the same template always hashes the same, on any
-/// node, in any region, after any restart — unlike learned (Drain-style) clustering.
+/// Unlike learned (Drain-style) clustering, a template hashes the same on any node, any time.
 pub fn mask_body(body: &str) -> String {
     static RULES: std::sync::LazyLock<Vec<regex::Regex>> = std::sync::LazyLock::new(|| {
         [
@@ -403,7 +397,6 @@ pub fn logs(spans: &[Span]) -> Vec<Log> {
             _ => {}
         }
     }
-    // Logs without a trace, including non-ASCII text.
     for i in 0..200 {
         out.push(Log {
             ts_ns: (T0 + i * 36_000) * 1_000_000,
@@ -455,9 +448,7 @@ pub fn load_logs(conn: &Connection, logs: &[Log], dir: &std::path::Path) -> Resu
     load(conn, "logs", &batch, dir, ", MAP {'deployment.environment': 'prod'} AS resource_attrs")
 }
 
-/// Metrics behind the Margince Grafana board's panels, with the board's own labels
-/// (`kubernetes_namespace`, per-workspace job gauges, `declared_info` baselines, routes,
-/// cAdvisor containers). `ns-b` lacks error series; `ns-empty` exists only in queries.
+/// `ns-b` lacks error series; `ns-empty` exists only in queries.
 pub fn dashboard_metrics() -> Vec<Series> {
     let mut rng = StdRng::seed_from_u64(4242);
     let end = T0 + SPAN_MS;

@@ -1,56 +1,9 @@
-//! A fleet: nodes that share `storage.url` find each other there and answer queries over all
-//! their data. No peers list, no coordinator, no shared catalog: every node is a full node with
-//! its own catalog file and its own object prefix `<region>/<id>/`.
-//!
-//! Publish (every `fleet.publish_interval`, under the catalog lock so it never overlaps a
-//! checkpoint): copy the DuckLake metadata into a fresh DuckDB file, gzip it to
-//! `<region>/<id>/_fleet/catalog.ducklake.gz`, then write the manifest `_fleet/<id>.json`. When
-//! two processes publish under one node id, the one started last wins: the older one fails every
-//! publish (logged, counted in `fleet_errors`), until the newer one's manifest has not been
-//! written for `coordinator.snapshot_grace` (a stopped process, whatever its start time says).
-//!
-//! Refresh (every `fleet.refresh_interval`, and within that time: listing and downloads that are
-//! not done by then are given up): list `_fleet/*.json`, skip this node, manifests not written for
-//! longer than `coordinator.snapshot_grace` (not even fetched) and copies too old to be safe
-//! (below), download the copies that changed, check them, attach them read-only under new aliases
-//! and swap the query views to own lake ∪ own hot tail ∪ every other node's tables. Replaced
-//! aliases are detached once a query that started before the swap can no longer be running
-//! (`query.timeout`). A manifest that cannot be read keeps its node's attached copy while that is
-//! fresh; a listing that fails or times out still swaps out the copies that are too old.
-//!
-//! Copies are not trusted: anyone who can write to the shared storage can write one. Before a copy
-//! reaches the views its manifest must name itself (`_fleet/<id>.json`, catalog key under
-//! `<region>/<id>/`) and be at most `MAX_MANIFEST_BYTES`, the copy must unpack to at most
-//! `fleet.max_copy_bytes`, its metadata database must hold only DuckLake's tables (`ducklake_*`,
-//! no views, macros, sequences, types, indexes or generated columns: DuckDB would run them or
-//! DuckLake would read them), its DuckLake catalog no views or macros, exactly this node's tables
-//! and columns, and only data files under the publisher's own prefix. A copy refused for what it
-//! holds (anything that fails once it is downloaded, but writing it to local disk) is detached,
-//! deleted, logged and counted once per (node, epoch, snapshot) and not downloaded again; the
-//! node's previous copy is kept while it is fresh.
-//!
-//! Safe deletion: retention expires a snapshot only once a newer one has existed for the
-//! publisher's `snapshot_grace` (see `Node::retain_lake`). A copy's publish time is the earlier of
-//! the manifest's `published_at_ms` and the storage's last-modified time (a publisher whose clock
-//! runs ahead cannot make its copy look younger). A reader keeps a copy while it is younger than
-//! `min(own grace, publisher's grace) - 2 × refresh_interval - query.timeout`, checked again
-//! against the clock just before each view swap: a copy then stays in the views until the next
-//! swap, at most one refresh interval plus one refresh (bounded by `refresh_interval`) later, and
-//! a query that started before that swap ends within `query.timeout`, so no query reads past the
-//! grace.
-//!
-//! Materialized panels: rows of another node become visible here when its copy is swapped in. The
-//! earliest sample time among them comes from the copy's own file statistics (DuckLake keeps
-//! min/max per file): of the files added since the copy this node's stored points already include
-//! (same publisher catalog, same or later snapshot, still within the grace; across the publisher's
-//! restarts, and across this node's own, from `mat.fleet_seen`), else of every file. If that time
-//! is at or before the settle horizon, it is noted as late, so stored steps are recomputed exactly
-//! as for a late local sample (from the earliest stored step when it is older, or when a file has
-//! no statistics).
-//!
-//! No label is added per node or region: like Prometheus external labels, senders label their
-//! region. Series ids include the receiving node's region, so one label set sent to two regions
-//! stays two series (aggregations add them up); sent to two nodes of one region it is one series.
+//! A fleet: nodes that share `storage.url` find each other there and query all their data. No
+//! coordinator and no shared catalog: each node publishes a gzipped copy of its catalog and a
+//! manifest, and attaches the others' copies read-only. Copies are untrusted: they are checked
+//! before any view reads them. A copy leaves the views before its publisher may delete the files it
+//! names. Design: docs/deep-dive/architecture.md (Several nodes: a fleet) and security.md (Nodes of
+//! a fleet). Like Prometheus external labels, senders label their region: no label is added here.
 
 use crate::config::check_id;
 use crate::node::{Node, now_ms, sql_str};
@@ -66,16 +19,12 @@ use std::time::Instant;
 
 /// Version of the manifest and catalog copy; a node skips manifests of another format.
 pub const FORMAT: u32 = 2;
-/// DuckLake keeps the metadata of the catalog attached as `lake` in this database. It is an
-/// internal name (spec Q19): `tests/fleet.rs` fails if a DuckDB/DuckLake upgrade changes it.
+/// DuckLake's internal name; `tests/fleet.rs` fails if an upgrade renames it.
 pub const METADATA_DB: &str = "__ducklake_metadata_lake";
-/// The gzipped catalog copy, relative to the node's own prefix.
 pub const CATALOG_KEY: &str = "_fleet/catalog.ducklake.gz";
-/// A manifest is a few hundred bytes: a larger object is not read (part of the format, not a
-/// setting).
+/// A manifest is a few hundred bytes: a larger object is not read.
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
-/// `_fleet/<node_id>.json` at the root of `storage.url`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Manifest {
     pub format: u32,
@@ -83,18 +32,14 @@ pub struct Manifest {
     pub region: String,
     /// Start time (ms) of the publishing process: tells two processes using one node id apart.
     pub epoch: i64,
-    /// The publisher's lake snapshot the catalog copy holds.
     pub snapshot_id: i64,
     pub published_at_ms: i64,
-    /// The publisher's `coordinator.snapshot_grace`: files the copy names outlive its snapshot
-    /// being current by this long.
+    /// The publisher's `coordinator.snapshot_grace`: how long files outlive their last snapshot.
     pub snapshot_grace_ms: i64,
-    /// Key of the gzipped catalog copy, relative to `storage.url`: always
-    /// `<region>/<node_id>/_fleet/catalog.ducklake.gz`.
     pub catalog_key: String,
 }
 
-/// What every manifest format has: read first, so another format is skipped by its number.
+/// Read first, so a manifest of another format is skipped by its number.
 #[derive(Deserialize)]
 struct Head {
     format: u32,
@@ -110,8 +55,7 @@ pub fn catalog_key(region: &str, node_id: &str) -> String {
     format!("{region}/{node_id}/{CATALOG_KEY}")
 }
 
-/// A manifest or catalog copy refused for what it holds (not a passing failure): never queried,
-/// and a copy is not downloaded again for the same (node, epoch, snapshot).
+/// Refused for what it holds: a copy is not downloaded again for the same (node, epoch, snapshot).
 #[derive(Debug)]
 pub struct Rejected(pub String);
 
@@ -131,66 +75,87 @@ fn is_rejected(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Rejected>().is_some()
 }
 
-/// The catalog copy of another node that this node's stored materialized points include: the
-/// next copy adds only the files after it when it is of the same catalog at the same or a later
-/// snapshot, and still within the grace (files added since are listed until then).
+fn same_copy(a: &Manifest, b: &Manifest) -> bool {
+    a.epoch == b.epoch && a.snapshot_id == b.snapshot_id && a.catalog_key == b.catalog_key
+}
+
+/// The copy of another node that this node's stored materialized points already include.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Seen {
-    /// The publisher's DuckLake catalog: the uuid of its `main` schema (a new catalog has a new one).
+    /// The uuid of the publisher's `main` schema: a new catalog has a new one.
     pub catalog: String,
     pub snapshot_id: i64,
-    /// The copy's publish time (see `Node::stale_after`).
     pub published_at_ms: i64,
-    /// The smaller of the publisher's and this node's grace.
     pub grace_ms: i64,
 }
 
 #[derive(Clone, Debug)]
 struct Attached {
-    /// `published_at_ms` is the copy's publish time (the earlier of the manifest's and the storage's).
+    /// Its `published_at_ms` is the earlier of the manifest's and the storage's time.
     m: Manifest,
     alias: String,
     path: PathBuf,
     seen: Seen,
 }
 
-/// What attaching a copy found.
 struct Copied {
-    /// Earliest sample time of the rows it shows that the stored points do not include yet.
-    earliest: Option<i64>,
+    earliest_new_sample: Option<i64>,
     seen: Seen,
 }
 
-/// Why a copy past its publisher's `coordinator.snapshot_grace` leaves the views.
-const STALE: &str = "its catalog copy is older than coordinator.snapshot_grace";
-const CAPPED: &str = "fleet.max_nodes is reached";
+const WHY_STALE: &str = "its catalog copy is older than coordinator.snapshot_grace";
+const WHY_CAPPED: &str = "fleet.max_nodes is reached";
+const WHY_REJECTED: &str = "its catalog copy was rejected";
 
-/// What this node has attached of the others (guarded by one async lock: refreshes are serial).
 #[derive(Default)]
 pub(crate) struct State {
     next_alias: u64,
     attached: Vec<Attached>,
-    /// Aliases no view names any more, with the time from which they may be detached.
-    retired: Vec<(String, PathBuf, Instant)>,
-    /// The problem last logged per manifest key or node id. One entry per name, and names no
-    /// longer listed are dropped, so a storage writer cannot grow it (security #76).
+    retired: Vec<Retired>,
+    /// Last problem logged per name. Unlisted names are dropped, so storage writers cannot grow it.
     warned: HashMap<String, String>,
     /// The refused copy per manifest key: (epoch, snapshot id). Bounded the same way.
     rejected: HashMap<String, (i64, i64)>,
-    /// Per node, the copy this node's rows include (loaded from `mat.fleet_seen` once).
     seen: HashMap<String, Seen>,
     seen_loaded: bool,
 }
 
+struct Retired {
+    alias: String,
+    path: PathBuf,
+    detach_after: Instant,
+}
+
+impl Attached {
+    fn retire(self, detach_after: Instant) -> Retired {
+        Retired { alias: self.alias, path: self.path, detach_after }
+    }
+}
+
+struct Refreshed {
+    nodes: usize,
+    left_out: bool,
+}
+
+/// One line when another node's data starts or stops showing here, not on every refresh.
+fn log_joined_and_left(attached: &[Attached], old_nodes: &[String], drop_reason: &HashMap<String, &str>, now: i64) {
+    for c in attached.iter().filter(|c| !old_nodes.contains(&c.m.node_id)) {
+        let kb = std::fs::metadata(&c.path).map(|f| f.len().div_ceil(1024)).unwrap_or(0);
+        let age_s = (now - c.m.published_at_ms).max(0) / 1000;
+        tracing::info!("fleet: attached {} (region {}, copy {kb} KB, age {age_s}s)", c.m.node_id, c.m.region);
+    }
+    for n in old_nodes.iter().filter(|n| !attached.iter().any(|c| &c.m.node_id == *n)) {
+        tracing::info!("fleet: dropped {n} ({})", drop_reason.get(n).copied().unwrap_or("it no longer publishes a manifest"));
+    }
+}
+
 impl Node {
-    /// Local directory of this node's downloaded copies (`fleet.dir/<node.id>`).
+    /// Local directory of this node's downloaded copies.
     pub(crate) fn fleet_dir(&self) -> PathBuf {
         Path::new(&self.cfg.fleet.dir).join(&self.cfg.node.id)
     }
 
-    /// Publish this node's catalog for the others: the copy (only when the snapshot changed since
-    /// this process last published), then the manifest pointing at it. A failure is counted in
-    /// `fleet_errors`.
+    /// Publishes the catalog copy (only when the snapshot changed), then the manifest naming it.
     pub async fn publish(&self) -> Result<Manifest> {
         let r = self.publish_copy().await;
         if r.is_err() {
@@ -203,33 +168,15 @@ impl Node {
         let _g = self.catalog_lock.lock().await;
         let id = &self.cfg.node.id;
         let mkey = manifest_key(id);
-        let mut last = *self.published.lock().map_err(|_| anyhow!("publish lock poisoned"))?;
-        // Another epoch in our manifest: another process publishes under our node id (and shares
-        // our prefix in this region). The newest process wins; the older one is the stale one.
-        // A manifest not written for the grace is a stopped process's, whatever its epoch says (a
-        // host whose clock stepped back starts with a smaller one). Read, then written below: two
-        // processes starting together may both write once; the next round settles it.
-        if let Ok(Some((b, modified))) = self.shared.get_at_most(&mkey, MAX_MANIFEST_BYTES).await
-            && let Ok(m) = serde_json::from_slice::<Head>(&b)
-            && m.epoch != self.epoch
-        {
-            let stopped = now_ms() - modified > self.cfg.coordinator.snapshot_grace.ms();
-            if m.epoch > self.epoch && !stopped {
-                bail!(
-                    "node.id {id:?} is used by another node too: {mkey} was written by a process started later (at {}, this one \
-                     started at {}), so that one publishes and this one does not; every node sharing storage.url needs its own node.id",
-                    m.epoch,
-                    self.epoch
-                );
-            }
-            // An older process may have replaced our copy too: upload ours again.
-            last = None;
+        let mut last_published = *self.published.lock().map_err(|_| anyhow!("publish lock poisoned"))?;
+        if self.must_reupload(&mkey).await? {
+            last_published = None; // an older process may have replaced our copy
         }
         let conn = self.lake_conn()?;
         let path = self.fleet_dir().join(format!("publish-{}.duckdb", ulid::Ulid::generate()));
         let (snapshot_id, gz) = tokio::task::spawn_blocking(move || -> Result<(i64, Option<Vec<u8>>)> {
             let snap: i64 = conn.query_row("SELECT max(snapshot_id) FROM ducklake_snapshots('lake')", [], |r| r.get(0))?;
-            if last == Some(snap) {
+            if last_published == Some(snap) {
                 return Ok((snap, None));
             }
             let res = conn.execute_batch(&format!(
@@ -268,17 +215,37 @@ impl Node {
         Ok(m)
     }
 
-    /// The time one refresh may take (listing and downloads past it are given up):
-    /// `fleet.refresh_interval`, or `query.timeout` for a refresh run by hand when it is off.
+    /// Another epoch in our manifest means another process uses our node id: the newest one wins,
+    /// so this fails for the older one. A manifest not written for the grace is a stopped process's,
+    /// whatever its epoch says (its clock may have stepped back).
+    async fn must_reupload(&self, mkey: &str) -> Result<bool> {
+        let Ok(Some((b, modified))) = self.shared.get_at_most(mkey, MAX_MANIFEST_BYTES).await else { return Ok(false) };
+        let Ok(m) = serde_json::from_slice::<Head>(&b) else { return Ok(false) };
+        if m.epoch == self.epoch {
+            return Ok(false);
+        }
+        let stopped = now_ms() - modified > self.cfg.coordinator.snapshot_grace.ms();
+        if m.epoch > self.epoch && !stopped {
+            let id = &self.cfg.node.id;
+            bail!(
+                "node.id {id:?} is used by another node too: {mkey} was written by a process started later (at {}, this one \
+                 started at {}), so that one publishes and this one does not; every node sharing storage.url needs its own node.id",
+                m.epoch,
+                self.epoch
+            );
+        }
+        Ok(true)
+    }
+
+    /// `query.timeout` serves a refresh run by hand while `fleet.refresh_interval` is off.
     fn refresh_limit(&self) -> std::time::Duration {
         let f = &self.cfg.fleet.refresh_interval;
         if f.is_off() { self.cfg.query.timeout.0 } else { f.0 }
     }
 
-    /// A copy published longer ago than this (ms) may name files its publisher has deleted by the
-    /// time this node stops reading it: it stays in the views until the next swap (one more
-    /// refresh interval plus one refresh, at most `refresh_interval`), then a query that started
-    /// before that swap runs for up to a query timeout.
+    /// Past this age (ms) a copy may name files its publisher has deleted. A copy stays in the views
+    /// until the next swap (up to two refresh intervals later), and a query that started before
+    /// that swap runs up to `query.timeout`: both come off the smaller grace.
     fn stale_after(&self, m: &Manifest) -> i64 {
         m.snapshot_grace_ms.min(self.cfg.coordinator.snapshot_grace.ms())
             - 2 * self.cfg.fleet.refresh_interval.0.as_millis() as i64
@@ -289,20 +256,16 @@ impl Node {
         now - m.published_at_ms <= self.stale_after(m)
     }
 
-    /// Attach the current catalog copies of the other nodes and swap the query views to them.
-    /// `now` decides which manifests are stale (the time the refresh takes is added before the
-    /// swap). Returns how many other nodes queries now read. A refresh that fails or leaves out a
-    /// copy counts once in `fleet_errors`.
+    /// Returns how many other nodes queries now read. A failure or a copy left out counts once.
     pub async fn refresh_fleet(&self, now: i64) -> Result<usize> {
         let r = self.refresh(now).await;
-        if !matches!(r, Ok((_, false))) {
+        if !matches!(r, Ok(Refreshed { left_out: false, .. })) {
             self.metrics.fleet_errors.fetch_add(1, Ordering::Relaxed);
         }
-        r.map(|(n, _)| n)
+        r.map(|r| r.nodes)
     }
 
-    /// `.1`: a copy was left out (refused, failed to attach, or failed in the view swap).
-    async fn refresh(&self, now: i64) -> Result<(usize, bool)> {
+    async fn refresh(&self, now: i64) -> Result<Refreshed> {
         let started = Instant::now();
         let limit = self.refresh_limit();
         let deadline = tokio::time::Instant::now() + limit;
@@ -321,11 +284,10 @@ impl Node {
         let grace = self.cfg.coordinator.snapshot_grace.ms();
         let mut left_out = false;
         let mut found: Vec<Manifest> = vec![];
-        // Why a node's copy may leave the views, for the one "fleet: dropped" line.
-        let mut why: HashMap<String, &'static str> = HashMap::new();
+        let mut drop_reason: HashMap<String, &'static str> = HashMap::new();
         let listed = tokio::time::timeout_at(deadline, self.shared.list_modified("_fleet/")).await.unwrap_or_else(|_| Err(past_limit()));
         let list_failed = match listed {
-            // Nothing is known about the others: keep what is attached while it is fresh.
+            // Nothing is known about the others: keep what is attached.
             Err(e) => {
                 found.extend(st.attached.iter().map(|c| c.m.clone()));
                 Some(e.context("listing the fleet's manifests"))
@@ -337,11 +299,8 @@ impl Node {
                 st.rejected.retain(|k, _| listed.contains(k.as_str()));
                 for (key, modified) in list {
                     let Some(name) = key.strip_prefix("_fleet/").and_then(|k| k.strip_suffix(".json")) else { continue };
-                    if name.contains('/') || name == own {
-                        continue;
-                    }
-                    // Not written for longer than the grace: a stopped node, too old to read anyway.
-                    if now - modified > grace {
+                    let stopped = now - modified > grace;
+                    if name.contains('/') || name == own || stopped {
                         continue;
                     }
                     let prev = st.attached.iter().find(|c| c.m.node_id == name).map(|c| c.m.clone());
@@ -349,14 +308,14 @@ impl Node {
                     let mut m = match read.and_then(|m| check_manifest(name, &m).map_err(|e| rejected(format!("{e:#}"))).map(|_| m)) {
                         Ok(m) => m,
                         Err(e) => {
-                            let content = is_rejected(&e);
+                            let refused_for_content = is_rejected(&e);
                             let e = format!("{e:#}");
-                            let first = st.warned.insert(key.clone(), e.clone()).as_ref() != Some(&e);
-                            if first {
+                            let first_time = st.warned.insert(key.clone(), e.clone()).as_ref() != Some(&e);
+                            if first_time {
                                 tracing::warn!(key, error = %e, "skipping a fleet manifest; its node's attached copy is kept while fresh");
                             }
-                            // What a manifest holds counts once; a passing failure every time.
-                            left_out |= first || !content;
+                            // Bad content counts once; a passing failure counts every time.
+                            left_out |= first_time || !refused_for_content;
                             found.extend(prev);
                             continue;
                         }
@@ -377,40 +336,35 @@ impl Node {
                 );
             }
             if !fresh {
-                why.insert(m.node_id.clone(), STALE);
+                drop_reason.insert(m.node_id.clone(), WHY_STALE);
             }
             fresh
         });
         found.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         let cap = self.cfg.fleet.max_nodes as usize;
         if found.len() > cap {
-            // Nodes attached already keep their place, then the rest by id; a copy already
-            // rejected goes last, so it cannot hold a place a working node needs (security #76).
+            // Attached nodes keep their place, then the rest by id. A rejected copy goes last,
+            // so it cannot hold a place a working node needs.
             let attached = |m: &Manifest| st.attached.iter().any(|c| c.m.node_id == m.node_id);
             let rejected = |m: &Manifest| st.rejected.get(&manifest_key(&m.node_id)) == Some(&(m.epoch, m.snapshot_id));
             found.sort_by_key(|m| (!attached(m), rejected(m)));
             for m in found.drain(cap..) {
-                // A lasting condition counts once in fleet_errors, with one warning, like the others.
-                if st.warned.insert(m.node_id.clone(), CAPPED.into()).as_deref() != Some(CAPPED) {
+                if st.warned.insert(m.node_id.clone(), WHY_CAPPED.into()).as_deref() != Some(WHY_CAPPED) {
                     tracing::warn!(node = %m.node_id, max_nodes = cap, "not attaching a fleet node: fleet.max_nodes is reached");
                     left_out = true;
                 }
-                why.insert(m.node_id, CAPPED);
+                drop_reason.insert(m.node_id, WHY_CAPPED);
             }
             found.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         }
 
         let mut next: Vec<Attached> = vec![];
-        // Copies attached by this refresh and the earliest sample time each makes visible.
-        let mut earliest: Vec<(String, i64)> = vec![];
+        let mut earliest_new_sample: Vec<(String, i64)> = vec![];
         for m in found {
             let prev = st.attached.iter().find(|c| c.m.node_id == m.node_id).cloned();
             if let Some(c) = &prev
-                && c.m.epoch == m.epoch
-                && c.m.snapshot_id == m.snapshot_id
-                && c.m.catalog_key == m.catalog_key
+                && same_copy(&c.m, &m)
             {
-                // Same process, same snapshot: the attached copy is current as of this manifest.
                 let seen = Seen { published_at_ms: m.published_at_ms.max(c.seen.published_at_ms), ..c.seen.clone() };
                 next.push(Attached { m, seen, ..c.clone() });
                 continue;
@@ -418,7 +372,7 @@ impl Node {
             let fresh_prev = prev.filter(|c| self.fresh(&c.m, now));
             let rkey = (manifest_key(&m.node_id), m.epoch, m.snapshot_id);
             if st.rejected.get(&rkey.0) == Some(&(rkey.1, rkey.2)) {
-                why.insert(m.node_id.clone(), "its catalog copy was rejected");
+                drop_reason.insert(m.node_id.clone(), WHY_REJECTED);
                 next.extend(fresh_prev);
                 continue;
             }
@@ -428,26 +382,25 @@ impl Node {
                 next.extend(fresh_prev);
                 continue;
             }
-            // The copy this node's rows include, while every file added since is still listed.
-            let base = st.seen.get(&m.node_id).filter(|s| now - s.published_at_ms < s.grace_ms).cloned();
+            // Past the grace, files added since may no longer be listed.
+            let included = st.seen.get(&m.node_id).filter(|s| now - s.published_at_ms < s.grace_ms).cloned();
             st.next_alias += 1;
             let alias = format!("fleet_{}", st.next_alias);
             let path = self.fleet_dir().join(format!("{alias}.ducklake"));
-            match self.attach_copy(&m, &alias, &path, base, deadline).await {
+            match self.attach_copy(&m, &alias, &path, included, deadline).await {
                 Ok(c) => {
-                    earliest.extend(c.earliest.map(|t| (alias.clone(), t)));
+                    earliest_new_sample.extend(c.earliest_new_sample.map(|t| (alias.clone(), t)));
                     next.push(Attached { m, alias, path, seen: c.seen });
                 }
                 Err(e) => {
                     left_out = true;
-                    // Detached (if it got that far) and deleted below.
-                    st.retired.push((alias, path, Instant::now()));
+                    st.retired.push(Retired { alias, path, detach_after: Instant::now() });
                     if is_rejected(&e) {
-                        why.insert(m.node_id.clone(), "its catalog copy was rejected");
+                        drop_reason.insert(m.node_id.clone(), WHY_REJECTED);
                         st.rejected.insert(rkey.0, (rkey.1, rkey.2));
                         tracing::error!(node = %m.node_id, snapshot = m.snapshot_id, error = %format!("{e:#}"), "rejecting another node's catalog copy");
                     } else {
-                        why.insert(m.node_id.clone(), "attaching its catalog copy failed");
+                        drop_reason.insert(m.node_id.clone(), "attaching its catalog copy failed");
                         tracing::warn!(node = %m.node_id, error = %format!("{e:#}"), "attaching a fleet catalog copy failed; keeping the previous one");
                     }
                     next.extend(fresh_prev);
@@ -455,16 +408,15 @@ impl Node {
             }
         }
 
-        // Against the clock once more: the refresh itself took time.
-        let now_swap = now + started.elapsed().as_millis() as i64;
-        for c in next.iter().filter(|c| !self.fresh(&c.m, now_swap)) {
-            why.insert(c.m.node_id.clone(), STALE);
+        let now_at_swap = now + started.elapsed().as_millis() as i64;
+        for c in next.iter().filter(|c| !self.fresh(&c.m, now_at_swap)) {
+            drop_reason.insert(c.m.node_id.clone(), WHY_STALE);
         }
-        let mut kept: Vec<Attached> = next.iter().filter(|c| self.fresh(&c.m, now_swap)).cloned().collect();
+        let mut kept: Vec<Attached> = next.iter().filter(|c| self.fresh(&c.m, now_at_swap)).cloned().collect();
         let aliases = |v: &[Attached]| v.iter().map(|c| c.alias.clone()).collect::<Vec<_>>();
         let old = aliases(&st.attached);
         let old_nodes: Vec<String> = st.attached.iter().map(|c| c.m.node_id.clone()).collect();
-        let (now_i, after_queries) = (Instant::now(), Instant::now() + self.cfg.query.timeout.0);
+        let (right_away, after_running_queries) = (Instant::now(), Instant::now() + self.cfg.query.timeout.0);
         if old != aliases(&kept) {
             let mut res = self.swap_views(aliases(&kept)).await;
             if let Err(e) = &res {
@@ -472,15 +424,15 @@ impl Node {
                 // from the copies that still answer, else from this node's own data alone.
                 left_out = true;
                 tracing::warn!(error = %format!("{e:#}"), "swapping the query views failed; rebuilding them from the copies that answer");
-                let answering = self.answering(aliases(&kept)).await;
+                let answering = self.aliases_that_answer(aliases(&kept)).await;
                 for c in kept.iter().filter(|c| !answering.contains(&c.alias)) {
-                    why.insert(c.m.node_id.clone(), "its catalog copy does not answer queries");
+                    drop_reason.insert(c.m.node_id.clone(), "its catalog copy does not answer queries");
                 }
                 kept.retain(|c| answering.contains(&c.alias));
                 res = self.swap_views(aliases(&kept)).await;
                 if res.is_err() && !kept.is_empty() {
                     for c in &kept {
-                        why.insert(c.m.node_id.clone(), "rebuilding the query views with its copy failed");
+                        drop_reason.insert(c.m.node_id.clone(), "rebuilding the query views with its copy failed");
                     }
                     kept.clear();
                     res = self.swap_views(vec![]).await;
@@ -488,59 +440,62 @@ impl Node {
             }
             if let Err(e) = res {
                 // The views still name the previous copies: keep those, give up the new ones.
-                st.retired.extend(next.into_iter().filter(|c| !old.contains(&c.alias)).map(|c| (c.alias, c.path, now_i)));
+                st.retired.extend(next.into_iter().filter(|c| !old.contains(&c.alias)).map(|c| c.retire(right_away)));
                 return Err(e.context("swapping the query views to the fleet's catalogs"));
             }
         }
         let in_views = aliases(&kept);
-        // Copies queries may still be reading go once no query from before the swap can run;
-        // copies attached by this refresh and left out were never read.
         let gone: Vec<Attached> = st.attached.drain(..).filter(|c| !in_views.contains(&c.alias)).collect();
-        st.retired.extend(gone.into_iter().map(|c| (c.alias, c.path, after_queries)));
-        st.retired
-            .extend(next.into_iter().filter(|c| !in_views.contains(&c.alias) && !old.contains(&c.alias)).map(|c| (c.alias, c.path, now_i)));
+        st.retired.extend(gone.into_iter().map(|c| c.retire(after_running_queries)));
+        let never_read = next.into_iter().filter(|c| !in_views.contains(&c.alias) && !old.contains(&c.alias));
+        st.retired.extend(never_read.map(|c| c.retire(right_away)));
         st.attached = kept;
-        // One line when another node's data becomes visible here, and one when it stops: not on
-        // every refresh (a new snapshot of an attached node is silent).
-        for c in st.attached.iter().filter(|c| !old_nodes.contains(&c.m.node_id)) {
-            let kb = std::fs::metadata(&c.path).map(|f| f.len().div_ceil(1024)).unwrap_or(0);
-            let age_s = (now - c.m.published_at_ms).max(0) / 1000;
-            tracing::info!("fleet: attached {} (region {}, copy {kb} KB, age {age_s}s)", c.m.node_id, c.m.region);
+        log_joined_and_left(&st.attached, &old_nodes, &drop_reason, now);
+        self.detach_retired(&mut st).await?;
+        self.note_late_rows(&mut st, &earliest_new_sample);
+        let oldest = st.attached.iter().map(|c| c.m.published_at_ms).min().unwrap_or(0);
+        self.metrics.fleet_nodes.store(st.attached.len() as u64, Ordering::Relaxed);
+        self.metrics.fleet_oldest_published_ms.store(oldest.max(0) as u64, Ordering::Relaxed);
+        match list_failed {
+            Some(e) => Err(e),
+            None => Ok(Refreshed { nodes: st.attached.len(), left_out }),
         }
-        for n in old_nodes.iter().filter(|n| !st.attached.iter().any(|c| &c.m.node_id == *n)) {
-            tracing::info!("fleet: dropped {n} ({})", why.get(n).copied().unwrap_or("it no longer publishes a manifest"));
-        }
+    }
 
-        let now_i = Instant::now();
-        let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut st.retired).into_iter().partition(|r| r.2 <= now_i);
-        st.retired = keep;
-        if !due.is_empty() {
-            let conn = self.lake_conn()?;
-            let failed = tokio::task::spawn_blocking(move || {
-                due.into_iter()
-                    .filter(|(alias, path, _)| match conn.execute_batch(&format!("DETACH DATABASE IF EXISTS {alias}")) {
-                        Ok(()) => {
-                            let _ = std::fs::remove_file(path);
-                            let _ = std::fs::remove_file(format!("{}.wal", path.display()));
-                            false
-                        }
-                        Err(e) => {
-                            tracing::warn!(alias, error = %e, "detaching a replaced fleet catalog failed; will retry");
-                            true
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await?;
-            // Still attached: kept (and its file) for the next refresh to try again.
-            st.retired.extend(failed);
+    async fn detach_retired(&self, st: &mut State) -> Result<()> {
+        let now = Instant::now();
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut st.retired).into_iter().partition(|r| r.detach_after <= now);
+        st.retired = waiting;
+        if due.is_empty() {
+            return Ok(());
         }
+        let conn = self.lake_conn()?;
+        let still_attached = tokio::task::spawn_blocking(move || {
+            due.into_iter()
+                .filter(|r| match conn.execute_batch(&format!("DETACH DATABASE IF EXISTS {}", r.alias)) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&r.path);
+                        let _ = std::fs::remove_file(format!("{}.wal", r.path.display()));
+                        false
+                    }
+                    Err(e) => {
+                        tracing::warn!(alias = r.alias.as_str(), error = %e, "detaching a replaced fleet catalog failed; will retry");
+                        true
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?;
+        st.retired.extend(still_attached);
+        Ok(())
+    }
 
-        // Only once the rows are visible, against a fresh clock (as for a late local sample). The
-        // copies now in the views are recorded as included by the tick that rewinds for them.
+    /// Only once the rows are visible, against a fresh clock, as for a late local sample. The copies
+    /// now in the views count as included from the tick that rewinds for them.
+    fn note_late_rows(&self, st: &mut State, earliest_new_sample: &[(String, i64)]) {
         let settled = now_ms() - self.cfg.materialize.settle.ms();
-        let late =
-            earliest.iter().filter(|(alias, t)| *t <= settled && st.attached.iter().any(|c| &c.alias == alias)).map(|(_, t)| *t).min();
+        let in_views = |alias: &String| st.attached.iter().any(|c| &c.alias == alias);
+        let late = earliest_new_sample.iter().filter(|(alias, t)| *t <= settled && in_views(alias)).map(|(_, t)| *t).min();
         let changed: Vec<(String, Seen)> = st
             .attached
             .iter()
@@ -553,16 +508,8 @@ impl Node {
         if late.is_some() || !changed.is_empty() {
             self.mat.note_fleet(late, changed);
         }
-        let oldest = st.attached.iter().map(|c| c.m.published_at_ms).min().unwrap_or(0);
-        self.metrics.fleet_nodes.store(st.attached.len() as u64, Ordering::Relaxed);
-        self.metrics.fleet_oldest_published_ms.store(oldest.max(0) as u64, Ordering::Relaxed);
-        match list_failed {
-            Some(e) => Err(e),
-            None => Ok((st.attached.len(), left_out)),
-        }
     }
 
-    /// `mat.fleet_seen`: what the stored points include of each other node (see `materialize.rs`).
     async fn load_seen(&self) -> Result<HashMap<String, Seen>> {
         let conn = self.lake_conn()?;
         tokio::task::spawn_blocking(move || -> Result<HashMap<String, Seen>> {
@@ -578,8 +525,7 @@ impl Node {
         .await?
     }
 
-    /// A manifest: at most `MAX_MANIFEST_BYTES`, of this format. What it holds is [`Rejected`];
-    /// a failed GET is a passing failure.
+    /// What a manifest holds is [`Rejected`]; a failed GET is a passing failure.
     async fn read_manifest(&self, key: &str) -> Result<Manifest> {
         let (b, _) = self
             .shared
@@ -599,21 +545,18 @@ impl Node {
         tokio::task::spawn_blocking(move || Node::create_views(&conn, &id, epoch, &aliases)).await?
     }
 
-    /// The aliases whose every table can be read.
-    async fn answering(&self, aliases: Vec<String>) -> HashSet<String> {
+    async fn aliases_that_answer(&self, aliases: Vec<String>) -> HashSet<String> {
         let Ok(conn) = self.lake_conn() else { return HashSet::new() };
         tokio::task::spawn_blocking(move || aliases.into_iter().filter(|a| probe(&conn, a).is_ok()).collect()).await.unwrap_or_default()
     }
 
-    /// Download a node's catalog copy (by `deadline`), unpack it to `path`, check it and attach it
-    /// read-only as `alias`. Every failure once it is downloaded, but writing it to local disk, is
-    /// about what the copy holds: [`Rejected`].
+    /// After the download, every failure but writing the local file is [`Rejected`].
     async fn attach_copy(
         &self,
         m: &Manifest,
         alias: &str,
         path: &Path,
-        base: Option<Seen>,
+        included: Option<Seen>,
         deadline: tokio::time::Instant,
     ) -> Result<Copied> {
         let max = self.cfg.fleet.max_copy_bytes.0;
@@ -627,8 +570,11 @@ impl Node {
         let (published_at_ms, grace_ms) = (m.published_at_ms, m.snapshot_grace_ms.min(self.cfg.coordinator.snapshot_grace.ms()));
         tokio::task::spawn_blocking(move || -> Result<Copied> {
             unpack(&gz, &path, max)?;
-            inspect(&conn, &alias, &path, &prefix, base)
-                .map(|(earliest, catalog, snapshot_id)| Copied { earliest, seen: Seen { catalog, snapshot_id, published_at_ms, grace_ms } })
+            inspect(&conn, &alias, &path, &prefix, included)
+                .map(|(earliest_new_sample, catalog, snapshot_id)| Copied {
+                    earliest_new_sample,
+                    seen: Seen { catalog, snapshot_id, published_at_ms, grace_ms },
+                })
                 .map_err(|e| if is_rejected(&e) { e } else { rejected(format!("{e:#}")) })
         })
         .await?
@@ -643,8 +589,7 @@ impl Node {
     }
 }
 
-/// Gunzip `gz` to `path`, at most `max` bytes. A broken or oversized stream is [`Rejected`]; a
-/// failure to write the local file is not.
+/// A broken or oversized stream is [`Rejected`]; failing to write the local file is not.
 fn unpack(gz: &[u8], path: &Path, max: u64) -> Result<()> {
     let mut out = std::fs::File::create(path).with_context(|| format!("writing {}", path.display()))?;
     let mut dec = flate2::read::GzDecoder::new(gz);
@@ -664,12 +609,9 @@ fn unpack(gz: &[u8], path: &Path, max: u64) -> Result<()> {
     }
 }
 
-/// Check the unpacked copy at `path` and attach it as `alias`: the metadata database as a plain
-/// DuckDB file first (DuckLake reads it by table name: a view or generated column there would run
-/// whatever it says), then the DuckLake catalog. Returns the earliest sample time of the rows not
-/// in the copy `base` (all rows when `None` or another catalog), the publisher's catalog id and
-/// the copy's snapshot.
-fn inspect(conn: &Connection, alias: &str, path: &Path, prefix: &str, base: Option<Seen>) -> Result<(Option<i64>, String, i64)> {
+/// Checks the copy, then attaches it as `alias`. Returns the earliest sample time of rows not in
+/// `included`, the publisher's catalog id and the copy's snapshot.
+fn inspect(conn: &Connection, alias: &str, path: &Path, prefix: &str, included: Option<Seen>) -> Result<(Option<i64>, String, i64)> {
     let raw = format!("{alias}_raw");
     conn.execute_batch(&format!("ATTACH {} AS {raw} (TYPE duckdb, READ_ONLY)", sql_str(&path.display().to_string())))
         .context("opening the catalog copy")?;
@@ -690,7 +632,7 @@ fn inspect(conn: &Connection, alias: &str, path: &Path, prefix: &str, base: Opti
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let catalog = catalog.unwrap_or_default();
-    let since = base.filter(|b| !catalog.is_empty() && b.catalog == catalog && snapshot >= b.snapshot_id).map(|b| b.snapshot_id);
+    let since = included.filter(|b| !catalog.is_empty() && b.catalog == catalog && snapshot >= b.snapshot_id).map(|b| b.snapshot_id);
     Ok((earliest_sample(conn, alias, since)?, catalog, snapshot))
 }
 
@@ -715,11 +657,8 @@ fn check_manifest(name: &str, m: &Manifest) -> Result<()> {
     Ok(())
 }
 
-/// The copy's metadata database (`db`, attached as a plain DuckDB file): what DuckLake writes and
-/// nothing else. Only tables, all in `main` and named `ducklake_*`; no views, macros, sequences,
-/// types, indexes or generated columns (DuckDB would run them when DuckLake reads the catalog);
-/// every inlined-data table DuckLake is told about exists (it reads the name as a table, else as
-/// a file); and no DuckLake views or macros (a node's catalog has none).
+/// Only what DuckLake writes: DuckDB would run a view, macro or generated column when DuckLake
+/// reads the catalog. DuckLake reads an inlined-data table that does not exist as a file.
 fn check_metadata(conn: &Connection, db: &str) -> Result<()> {
     let counts: Vec<(&str, i64)> = conn.query_row(
         "SELECT (SELECT count(*) FROM duckdb_views() WHERE database_name = $1),
@@ -763,7 +702,6 @@ fn check_metadata(conn: &Connection, db: &str) -> Result<()> {
         }
     }
     for t in ["ducklake_view", "ducklake_macro"].into_iter().filter(|t| tables.contains(*t)) {
-        // `t` is one of the two names above.
         let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {db}.main.{t}"), [], |r| r.get(0))?;
         if n > 0 {
             return Err(rejected(format!("its catalog defines {n} {} (a node's catalog has none)", t.replace("ducklake_", "DuckLake "))));
@@ -772,8 +710,8 @@ fn check_metadata(conn: &Connection, db: &str) -> Result<()> {
     Ok(())
 }
 
-/// The attached copy `alias`: no views or macros, exactly this node's tables and columns, and
-/// every data and delete file under `prefix` (the publisher's own `<storage.url>/<region>/<id>/`).
+/// No views or macros, exactly this node's tables and columns, and every data and delete file
+/// under the publisher's own `prefix`.
 fn check_catalog(conn: &Connection, alias: &str, prefix: &str) -> Result<()> {
     let (views, macros): (i64, i64) = conn.query_row(
         "SELECT (SELECT count(*) FROM duckdb_views() WHERE database_name = $1),
@@ -806,7 +744,7 @@ fn check_catalog(conn: &Connection, alias: &str, prefix: &str) -> Result<()> {
     Ok(())
 }
 
-/// Every table the views read can be bound with the columns they read.
+/// Every table the views read binds with the columns they read.
 fn probe(conn: &Connection, alias: &str) -> Result<()> {
     for t in Table::ALL {
         conn.execute_batch(&format!("SELECT {} FROM {alias}.{} LIMIT 0", t.column_names().join(", "), t.name()))
@@ -815,11 +753,9 @@ fn probe(conn: &Connection, alias: &str) -> Result<()> {
     Ok(())
 }
 
-/// Earliest `timestamp_ms` of the metric samples in the copy `alias` from its file statistics:
-/// of the L0 files (fresh flushes) added after snapshot `since`, else of every current file. A
-/// file without statistics counts as older than everything (`i64::MIN`: the materialized store
-/// rewinds to its earliest step). Compaction (L1) only rewrites rows of files already counted, so
-/// it is left out.
+/// From file statistics: of the L0 files added after snapshot `since` (compaction only rewrites
+/// rows already counted), else of every current file. A file without statistics counts as
+/// `i64::MIN`, so the stored points rewind to their earliest step.
 fn earliest_sample(conn: &Connection, alias: &str, since: Option<i64>) -> Result<Option<i64>> {
     let md = format!("__ducklake_metadata_{alias}");
     let files = match since {

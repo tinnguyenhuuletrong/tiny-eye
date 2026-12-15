@@ -1,13 +1,8 @@
-//! Object storage (local disk or S3) and the key layout of SPEC §4.1.
-//!
-//! Every node writes under its own prefix `<node.region>/<node.id>/` of `storage.url`, so nodes
-//! sharing one bucket (a fleet) never collide:
-//!
-//!   <region>/<id>/<table>/tenant=<t>/date=<d>/hour=<h>/<level>-<ulid>-<node>.parquet   data
-//!   <region>/<id>/commits/<epoch>-<seq>.json                                          envelopes
-//!   <region>/<id>/lake/                                                               DuckLake data path
-//!   <region>/<id>/_fleet/catalog.ducklake.gz                                          published catalog copy
-//!   _fleet/<id>.json                                                                  fleet manifest (shared root)
+//! Object storage (local disk or S3) and the key layout of SPEC §4.1. Each node writes under its
+//! own prefix of `storage.url`, so nodes sharing one bucket (a fleet) never collide:
+//!   <region>/<id>/<table>/tenant=<t>/date=<d>/hour=<h>/<level>-<ulid>-<node>.parquet
+//!   <region>/<id>/commits/<epoch>-<seq>.json and <region>/<id>/lake/ (DuckLake data path)
+//!   <region>/<id>/_fleet/catalog.ducklake.gz, and _fleet/<id>.json at the shared root
 
 use crate::config::Config;
 use anyhow::{Context, Result};
@@ -24,7 +19,7 @@ pub struct Store {
     pub inner: Arc<dyn ObjectStore>,
     /// Absolute URL prefix DuckDB uses to read the same objects (`/abs/dir` or `s3://bucket/prefix`).
     pub url_prefix: String,
-    /// Prefix inside the bucket (S3) — keys are relative to it.
+    /// Inside the bucket (S3); keys are relative to it.
     prefix: String,
 }
 
@@ -57,8 +52,7 @@ impl Store {
         }
     }
 
-    /// The same storage seen from `sub/` (a node's own prefix `<region>/<id>` inside the root that
-    /// every node of a fleet shares).
+    /// The same storage seen from `sub/`, such as a node's own prefix inside the shared root.
     pub fn scoped(&self, sub: &str) -> Store {
         let sub = sub.trim_matches('/');
         Store {
@@ -87,8 +81,7 @@ impl Store {
         Ok(())
     }
 
-    /// Create-only PUT (`If-None-Match: *`): `true` if this call created the object, `false`
-    /// if it already existed (left untouched).
+    /// `If-None-Match: *`: `false` if the object already existed, which is left untouched.
     pub async fn put_new(&self, key: &str, data: Bytes) -> Result<bool> {
         let opts = PutOptions { mode: PutMode::Create, ..Default::default() };
         match self.inner.put_opts(&self.path(key), PutPayload::from(data), opts).await {
@@ -102,8 +95,7 @@ impl Store {
         Ok(self.inner.get(&self.path(key)).await.with_context(|| format!("GET {key}"))?.bytes().await?)
     }
 
-    /// GET with the object's last-modified time (unix ms), unless the object is larger than
-    /// `max` bytes (`None`; the body is not read).
+    /// With the last-modified time (unix ms); `None` without reading the body when over `max` bytes.
     pub async fn get_at_most(&self, key: &str, max: u64) -> Result<Option<(Bytes, i64)>> {
         let r = self.inner.get(&self.path(key)).await.with_context(|| format!("GET {key}"))?;
         if r.meta.size > max {
@@ -137,7 +129,7 @@ impl Store {
     }
 }
 
-/// `YYYY-MM-DD` of a unix hour number (civil-from-days, no calendar dependency).
+/// `YYYY-MM-DD` of a unix hour number, without a calendar dependency.
 pub fn date_of_hour(hour: i64) -> String {
     let z = hour.div_euclid(24) + 719_468;
     let era = z.div_euclid(146_097);
@@ -151,8 +143,7 @@ pub fn date_of_hour(hour: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// `<table>/tenant=<t>/date=<d>/hour=<h>/<level>-<ulid>-<node>.parquet` (SPEC §4.1), relative to
-/// the node's own prefix.
+/// Relative to the node's own prefix (SPEC §4.1).
 pub fn data_key(table: &str, tenant: &str, hour: i64, level: &str, node: &str) -> String {
     format!(
         "{table}/tenant={tenant}/date={}/hour={:02}/{level}-{}-{node}.parquet",
@@ -162,21 +153,23 @@ pub fn data_key(table: &str, tenant: &str, hour: i64, level: &str, node: &str) -
     )
 }
 
-/// Unix hour of a data key, parsed back from `date=` and `hour=` (compaction / retention).
+/// Unix hour of a data key, parsed back from `date=` and `hour=`.
 pub fn hour_of_key(key: &str) -> Option<i64> {
     let date = key.split("/date=").nth(1)?.get(..10)?;
     let hh: i64 = key.split("/hour=").nth(1)?.get(..2)?.parse().ok()?;
     let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
-    // days-from-civil
+    Some(days_from_civil(y, m, d) * 24 + hh)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y2 = if m <= 2 { y - 1 } else { y };
     let era = y2.div_euclid(400);
     let yoe = y2 - era * 400;
     let mp = if m > 2 { m - 3 } else { m + 9 };
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 24 + hh)
+    era * 146_097 + doe - 719_468
 }
 
 #[cfg(test)]

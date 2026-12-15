@@ -1,7 +1,5 @@
-// Starts both services of the demo shop, each with its own OTel service name. By default they
-// use the two OTLP transports: payments sends over HTTP (protobuf, :7070), shop-api over gRPC
-// (:4317). If you set OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_PROTOCOL yourself, both
-// services use your settings (one transport), so the protocol always matches the endpoint.
+// payments sends over OTLP/HTTP, shop-api over gRPC, so the demo uses both transports.
+// Your own OTEL_EXPORTER_OTLP_ENDPOINT or _PROTOCOL wins for both, so they always match.
 const split = !process.env.OTEL_EXPORTER_OTLP_ENDPOINT && !process.env.OTEL_EXPORTER_OTLP_PROTOCOL;
 const run = (service: string, port: number, protocol: string) =>
   Bun.spawn([process.execPath, "server.ts"], {

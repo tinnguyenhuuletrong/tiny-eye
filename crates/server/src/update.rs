@@ -1,38 +1,24 @@
-//! `tiny-eye update`: replaces this install with another release, as install.sh does and from the
-//! same files: `tiny-eye-<os>-<arch>.tar.gz`, checked against the release's `SHA256SUMS`.
-//!
-//! Only an install made from a release can update itself: the binary's directory holds
-//! `duckdb_ext`. A container pulls a new image instead, and a source checkout pulls and rebuilds.
-//! Before anything is replaced, the archive must hold only plain files and directories, and the new
-//! binary must start and report the expected version. The extensions go in first, next to the old
-//! ones (they are per DuckDB version), and the binary is swapped last by a rename: that is the one
-//! step that commits the update, and a running node keeps its file until it restarts. The config
-//! folder (config, dashboards, data) is not touched.
-//!
-//! The checksum proves the download is the release's file, not who made the release: like
-//! install.sh, this trusts whoever can publish releases on GitHub (or the mirror).
+//! `tiny-eye update`: swaps this install for another release, from the same files install.sh uses.
+//! Nothing changes until the new binary starts and reports the expected version. The binary is
+//! swapped last, by one rename: that rename commits the update.
+//! The checksum proves the file is the release's, not who made the release: like install.sh,
+//! this trusts whoever can publish releases on GitHub (or the mirror).
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// `owner/name` of the GitHub repository, from the workspace's `repository` (one source of truth).
 fn repo() -> &'static str {
     env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/")
 }
 
-/// A release tarball is a few hundred MB at most; a larger answer is not one.
 const MAX_DOWNLOAD: usize = 1 << 30;
-/// `SHA256SUMS` lists a handful of files.
 const MAX_SUMS: usize = 64 << 10;
-/// What a tarball may unpack to, next to the node's data.
 const MAX_UNPACKED: u64 = 4 << 30;
 
-/// Where releases are looked up and downloaded from.
 pub struct Source {
     /// GitHub's API, to find the newest release.
     pub api: String,
-    /// A mirror holding the files directly (`TINY_EYE_DOWNLOAD_URL`, as for install.sh).
     pub mirror: Option<String>,
 }
 
@@ -42,7 +28,7 @@ impl Source {
     }
 }
 
-/// The release file for this build: `tiny-eye-<os>-<arch>`, as `make dist` names it.
+/// Named as `make dist` names it.
 pub fn asset() -> Result<String> {
     let os = match std::env::consts::OS {
         "linux" => "linux",
@@ -57,7 +43,6 @@ pub fn asset() -> Result<String> {
     Ok(format!("tiny-eye-{os}-{arch}"))
 }
 
-/// Refuses a binary that is not in a release install, with what to do instead.
 pub fn check_install(exe: &Path) -> Result<()> {
     let dir = exe.parent().context("the binary has no directory")?;
     if !dir.join("duckdb_ext").is_dir() {
@@ -70,7 +55,7 @@ pub fn check_install(exe: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A release tag as install.sh accepts it: `v`, a digit, then `[A-Za-z0-9.+-]` (it goes into a URL).
+/// As install.sh accepts it. The tag goes into a URL.
 fn valid_tag(t: &str) -> bool {
     let b = t.as_bytes();
     b.len() > 1 && b[0] == b'v' && b[1].is_ascii_digit() && b.iter().all(|c| c.is_ascii_alphanumeric() || b".+-".contains(c))
@@ -80,7 +65,6 @@ fn is_http(url: &str) -> bool {
     url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
 }
 
-/// A URL for messages: credentials in it (`https://user:token@mirror/…`) are hidden.
 fn redact(url: &str) -> String {
     match reqwest::Url::parse(url) {
         Ok(mut u) if !u.username().is_empty() || u.password().is_some() => {
@@ -94,9 +78,8 @@ fn redact(url: &str) -> String {
 
 /// What the new binary must report before it is installed.
 struct Expect {
-    /// The release tag, when one was asked for or looked up.
     tag: Option<String>,
-    /// The running version: from a mirror without a tag, only a newer one is installed.
+    /// Without a tag, only a version newer than this one is installed.
     current: String,
 }
 
@@ -114,8 +97,7 @@ impl Expect {
     }
 }
 
-/// Updates the install whose binary is `exe` (running version `current`) to `to`, or to the newest
-/// release. Returns what to tell the person.
+/// Updates to `to`, or to the newest release. Returns what to tell the person.
 pub async fn run(exe: &Path, current: &str, to: Option<&str>, src: &Source) -> Result<String> {
     check_install(exe)?;
     if let Some(t) = to
@@ -175,8 +157,8 @@ fn client(allow_http: bool) -> Result<reqwest::Client> {
         .build()?)
 }
 
-/// The newest release's tag: the latest full release, or before there is one, the newest
-/// pre-release (GitHub's `releases/latest` skips pre-releases).
+/// GitHub's `releases/latest` skips pre-releases, so before the first full release, the newest
+/// pre-release.
 pub async fn newest_tag(http: &reqwest::Client, api: &str) -> Result<String> {
     let tag = |v: &serde_json::Value| v["tag_name"].as_str().map(str::to_string);
     let ask = |path: String| http.get(format!("{api}/repos/{}/{path}", repo())).header("accept", "application/vnd.github+json").send();
@@ -192,7 +174,7 @@ pub async fn newest_tag(http: &reqwest::Client, api: &str) -> Result<String> {
     v.get(0).and_then(tag).context("there is no release yet")
 }
 
-/// Whether release tag `tag` is a newer version than `current` (semver; an unreadable one counts as newer).
+/// A tag that is not semver counts as newer.
 fn newer(tag: &str, current: &str) -> bool {
     match (semver::Version::parse(tag.trim_start_matches('v')), semver::Version::parse(current)) {
         (Ok(t), Ok(c)) => t > c,
@@ -212,7 +194,6 @@ async fn get(http: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>>
     Ok(body)
 }
 
-/// Checks `bytes` against the `file` line of a `SHA256SUMS` file (`<hex>  <file>`).
 pub fn verify(sums: &str, file: &str, bytes: &[u8]) -> Result<()> {
     use sha2::Digest;
     let want = sums
@@ -227,17 +208,16 @@ pub fn verify(sums: &str, file: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Unpacks `tarball` next to the install, checks it, and swaps it in: extensions first, the binary
-/// last. Returns the new binary's `--version` line.
+/// Returns the new binary's `--version` line.
 fn install(exe: &Path, asset: &str, tarball: &[u8], expect: &Expect) -> Result<String> {
     let dir = exe.parent().context("the binary has no directory")?;
     let lock = std::fs::File::create(dir.join(".update.lock")).with_context(|| format!("{} is not writable", dir.display()))?;
     lock.try_lock().map_err(|_| anyhow!("another tiny-eye update is running in {}", dir.display()))?;
-    // In the install directory, so every move below is a rename on one file system.
+    // Inside the install directory, so every move below is a rename on one file system.
     let work = tempfile::Builder::new().prefix(".update-").tempdir_in(dir).with_context(|| format!("{} is not writable", dir.display()))?;
     #[cfg(unix)]
     {
-        // Files are written as the user running this: with sudo, root would own the install after.
+        // With sudo, root would own the install afterwards.
         use std::os::unix::fs::MetadataExt;
         let (me, owner) = (std::fs::metadata(work.path())?.uid(), std::fs::metadata(exe)?.uid());
         ensure!(me == owner, "{} belongs to another user: run tiny-eye update as that user", exe.display());
@@ -250,12 +230,25 @@ fn install(exe: &Path, asset: &str, tarball: &[u8], expect: &Expect) -> Result<S
         kind(&bin).is_some_and(|k| k.is_file()) && kind(&new_ext).is_some_and(|k| k.is_dir()),
         "unexpected archive layout (no {asset}/tiny-eye); nothing was changed"
     );
+    let version = start_new_binary(&bin)?;
+    expect.check(version.trim_start_matches("tiny-eye "))?;
+
+    let ext = dir.join("duckdb_ext");
+    let shipped = add_extensions(&new_ext, &ext, &work.path().join("old-ext"))?;
+    // A running node keeps its open file until it restarts, so renaming over it is safe.
+    std::fs::rename(&bin, exe).with_context(|| format!("replacing {}; the old binary is still in place", exe.display()))?;
+    clean_up_after_commit(&ext, &shipped, &src, dir);
+    Ok(version)
+}
+
+/// Returns its `--version` line.
+fn start_new_binary(bin: &Path) -> Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755))?;
     }
-    let out = std::process::Command::new(&bin).arg("--version").output().context("starting the new binary")?;
+    let out = std::process::Command::new(bin).arg("--version").output().context("starting the new binary")?;
     let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !(out.status.success() && version.starts_with("tiny-eye ")) {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -266,15 +259,15 @@ fn install(exe: &Path, asset: &str, tarball: &[u8], expect: &Expect) -> Result<S
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         );
     }
-    expect.check(version.trim_start_matches("tiny-eye "))?;
+    Ok(version)
+}
 
-    // 1. Extensions, one DuckDB version directory at a time, next to the ones the running binary
-    //    uses; a version the release also ships is replaced (put back if that fails).
-    let ext = dir.join("duckdb_ext");
-    let old_ext = work.path().join("old-ext");
-    std::fs::create_dir_all(&old_ext)?;
+/// Extensions live per DuckDB version, so the new ones go next to the ones the running binary
+/// uses. A version the release also ships is replaced, and put back if that fails.
+fn add_extensions(new_ext: &Path, ext: &Path, old_ext: &Path) -> Result<Vec<std::ffi::OsString>> {
+    std::fs::create_dir_all(old_ext)?;
     let mut shipped = Vec::new();
-    for v in std::fs::read_dir(&new_ext)? {
+    for v in std::fs::read_dir(new_ext)? {
         let v = v?;
         let (to, old) = (ext.join(v.file_name()), old_ext.join(v.file_name()));
         if to.exists() {
@@ -288,11 +281,13 @@ fn install(exe: &Path, asset: &str, tarball: &[u8], expect: &Expect) -> Result<S
         }
         shipped.push(v.file_name());
     }
-    // 2. The binary: this rename commits the update.
-    std::fs::rename(&bin, exe).with_context(|| format!("replacing {}; the old binary is still in place", exe.display()))?;
-    // 3. Housekeeping: the update is done, so a failure here only warns.
+    Ok(shipped)
+}
+
+/// The update is done, so a failure here only warns.
+fn clean_up_after_commit(ext: &Path, shipped: &[std::ffi::OsString], src: &Path, dir: &Path) {
     let warn = |what: &str, e: std::io::Error| eprintln!("warning: {what}: {e}");
-    if let Ok(entries) = std::fs::read_dir(&ext) {
+    if let Ok(entries) = std::fs::read_dir(ext) {
         for e in entries.flatten().filter(|e| !shipped.contains(&e.file_name())) {
             if let Err(err) = std::fs::remove_dir_all(e.path()) {
                 warn(&format!("could not remove the old extensions {}", e.path().display()), err);
@@ -306,10 +301,8 @@ fn install(exe: &Path, asset: &str, tarball: &[u8], expect: &Expect) -> Result<S
             warn(&format!("could not update {f}"), e);
         }
     }
-    Ok(version)
 }
 
-/// Unpacks only plain files and directories, inside `dst`, up to [`MAX_UNPACKED`] bytes.
 fn unpack(tarball: &[u8], dst: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tarball));
     let mut total = 0u64;
@@ -328,7 +321,7 @@ fn unpack(tarball: &[u8], dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The binary that is running, through any symlink (`~/.local/bin/tiny-eye` → the install).
+/// Through any symlink, such as `~/.local/bin/tiny-eye`.
 pub fn current_exe() -> Result<PathBuf> {
     Ok(std::env::current_exe()?.canonicalize()?)
 }
@@ -340,7 +333,6 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    /// Serves `files` by path; anything else is a 404.
     async fn serve(files: Vec<(String, Vec<u8>)>) -> String {
         let files: Arc<HashMap<String, Vec<u8>>> = Arc::new(files.into_iter().collect());
         let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
@@ -359,8 +351,7 @@ mod tests {
         url
     }
 
-    /// A release tarball whose binary is a script printing `tiny-eye <version>`; `link` adds a
-    /// symlink entry.
+    /// The binary is a script printing `tiny-eye <version>`.
     fn tarball(asset: &str, version: &str, link: bool) -> Vec<u8> {
         let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
         let mut add = |path: &str, body: &[u8], mode: u32| {
@@ -384,8 +375,7 @@ mod tests {
         b.into_inner().unwrap().finish().unwrap()
     }
 
-    /// An install made by install.sh, with data and an edited dashboard.
-    fn installed() -> (tempfile::TempDir, PathBuf) {
+    fn install_with_data_and_an_edited_dashboard() -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let exe = d.path().join("tiny-eye");
         std::fs::write(&exe, "old binary").unwrap();
@@ -404,7 +394,6 @@ mod tests {
         format!("{h}  {asset}.tar.gz\n").into_bytes()
     }
 
-    /// A mirror serving `tarball` with a correct `SHA256SUMS`.
     async fn mirror(t: Vec<u8>) -> Source {
         let asset = asset().unwrap();
         let url = serve(vec![("/SHA256SUMS".into(), sums(&asset, &t)), (format!("/{asset}.tar.gz"), t)]).await;
@@ -419,7 +408,7 @@ mod tests {
     #[tokio::test]
     async fn updates_an_install_and_keeps_data_and_dashboards() {
         let src = mirror(tarball(&asset().unwrap(), "9.9.9", false)).await;
-        let (d, exe) = installed();
+        let (d, exe) = install_with_data_and_an_edited_dashboard();
         let msg = run(&exe, "0.1.0", None, &src).await.unwrap();
         assert!(msg.contains("0.1.0 → 9.9.9"), "{msg}");
         assert!(std::fs::read_to_string(&exe).unwrap().contains("tiny-eye 9.9.9"), "the binary is replaced");
@@ -436,7 +425,7 @@ mod tests {
         let asset = asset().unwrap();
         let t = tarball(&asset, "9.9.9", false);
         let url = serve(vec![(format!("/{asset}.tar.gz"), t), ("/SHA256SUMS".into(), sums(&asset, b"something else"))]).await;
-        let (d, exe) = installed();
+        let (d, exe) = install_with_data_and_an_edited_dashboard();
         let e = run(&exe, "0.1.0", None, &Source { api: String::new(), mirror: Some(url) }).await.unwrap_err().to_string();
         assert!(e.contains("checksum mismatch"), "{e}");
         unchanged(d.path(), &exe);
@@ -445,7 +434,7 @@ mod tests {
     #[tokio::test]
     async fn the_version_must_be_the_tag_or_newer() {
         let src = mirror(tarball(&asset().unwrap(), "9.9.9", false)).await;
-        let (d, exe) = installed();
+        let (d, exe) = install_with_data_and_an_edited_dashboard();
         let e = run(&exe, "10.0.0", None, &src).await.unwrap_err().to_string();
         assert!(e.contains("not newer than 10.0.0"), "a mirror never downgrades unasked: {e}");
         let e = run(&exe, "0.1.0", Some("v9.9.8"), &src).await.unwrap_err().to_string();
@@ -457,7 +446,7 @@ mod tests {
     #[tokio::test]
     async fn links_in_the_archive_change_nothing() {
         let src = mirror(tarball(&asset().unwrap(), "9.9.9", true)).await;
-        let (d, exe) = installed();
+        let (d, exe) = install_with_data_and_an_edited_dashboard();
         let e = run(&exe, "0.1.0", None, &src).await.unwrap_err().to_string();
         assert!(e.contains("Symlink"), "{e}");
         unchanged(d.path(), &exe);
@@ -472,7 +461,7 @@ mod tests {
         let full = serve(vec![(format!("/repos/{}/releases/latest", repo()), br#"{"tag_name": "v0.1.0"}"#.to_vec())]).await;
         assert_eq!(newest_tag(&http, &full).await.unwrap(), "v0.1.0");
 
-        let (_d, exe) = installed();
+        let (_d, exe) = install_with_data_and_an_edited_dashboard();
         let msg = run(&exe, "0.1.0-beta.2", None, &Source { api: pre, mirror: None }).await.unwrap();
         assert!(msg.contains("up to date"), "{msg}");
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old binary");
@@ -486,7 +475,7 @@ mod tests {
         std::fs::write(&exe, "built from source").unwrap();
         let e = run(&exe, "0.1.0", None, &Source::from_env()).await.unwrap_err().to_string();
         assert!(e.contains("pull the new image") && e.contains("make build"), "{e}");
-        let (_d, exe) = installed();
+        let (_d, exe) = install_with_data_and_an_edited_dashboard();
         for bad in ["latest; rm -rf /", "vfoo", "v", "0.1.0", "v1/../../x"] {
             let e = run(&exe, "0.1.0", Some(bad), &Source::from_env()).await.unwrap_err().to_string();
             assert!(e.contains("--to takes a release tag"), "{bad}: {e}");

@@ -1,5 +1,5 @@
-//! schema/generated and docs/reference/mcp-tools.md are generated (`make schemas`); this fails when a committed file is stale, so the
-//! editor grammars, MCP tool docs and config schema can never drift from their sources.
+//! Fails when a file `make schemas` generates is stale, so editor grammars, MCP tool docs and
+//! the config schema never drift from their sources.
 
 #![allow(clippy::unwrap_used)]
 

@@ -1,15 +1,11 @@
-//! `tiny-eye` — one binary (SPEC §3). A node runs ingest, coordinator and query together;
-//! several nodes sharing `storage.url` form a fleet and answer over each other's data
-//! (docs/examples/run-a-fleet.md). OTLP/gRPC is served on a second listener
-//! (`server.otlp_grpc_listen`). `mcp` runs the stdio MCP bridge against a running node.
-//!
-//! The subcommands and flags are listed once, in [`USAGE`], which `tiny-eye --help` prints.
+//! `tiny-eye`: one binary (SPEC §3). A node runs ingest, coordinator and query together.
+//! Several nodes sharing `storage.url` form a fleet (docs/examples/run-a-fleet.md).
 
 use anyhow::{Context, Result, bail};
 use engine::{Config, Node};
 use std::path::PathBuf;
 
-/// The command line, printed by `tiny-eye --help`. The parser below accepts exactly these flags.
+/// The parser below accepts exactly these flags.
 const USAGE: &str = "\
 tiny-eye: metrics, logs and traces in one binary
 
@@ -49,8 +45,7 @@ enum Cmd {
     Update { to: Option<String> },
 }
 
-/// Parses the arguments after the program name. Every flag takes a value; anything not listed
-/// in [`USAGE`] is an error, so a typo never starts a server with the defaults.
+/// Anything not listed in [`USAGE`] is an error, so a typo never starts a server with the defaults.
 fn parse(args: &[String]) -> Result<Cmd> {
     let (cmd, rest) = match args.first().map(String::as_str) {
         Some(c) if !c.starts_with('-') => (c, &args[1..]),
@@ -103,7 +98,6 @@ fn parse(args: &[String]) -> Result<Cmd> {
     })
 }
 
-/// The password for `hash-password`: asked twice without echo on a terminal, else one stdin line.
 fn read_password() -> Result<String> {
     use std::io::IsTerminal;
     let pw = if std::io::stdin().is_terminal() {
@@ -124,8 +118,7 @@ fn read_password() -> Result<String> {
     Ok(pw)
 }
 
-/// `--config <file>`, which must exist (a mistyped path never starts a node on the defaults),
-/// else `~/.tiny-eye/tiny-eye.yaml`, written on the first start.
+/// A `--config` file must exist, so a mistyped path never starts a node on the defaults.
 fn config_file(flag: Option<std::path::PathBuf>) -> Result<std::path::PathBuf> {
     if let Some(f) = flag.as_ref().filter(|f| !f.exists()) {
         bail!("no config file {}: check the path, or create it (empty is fine) to start a config folder there", f.display());
@@ -134,8 +127,7 @@ fn config_file(flag: Option<std::path::PathBuf>) -> Result<std::path::PathBuf> {
     Ok(std::path::absolute(&file).unwrap_or(file))
 }
 
-/// The config folder's repository, with what changed since the last start committed; `None`
-/// (logged with the reason) when the folder has no git history.
+/// Commits what changed since the last start.
 fn open_repo(file: &std::path::Path, cfg: &Config, first: bool) -> Option<server::folder::Repo> {
     let repo = server::folder::Repo::open(&engine::config::folder_of(file)).map_err(|why| tracing::info!("{why}")).ok()?;
     let message = if first || !repo.has_history() { "first start of tiny-eye" } else { "changes made outside tiny-eye" };
@@ -145,8 +137,7 @@ fn open_repo(file: &std::path::Path, cfg: &Config, first: bool) -> Option<server
     Some(repo)
 }
 
-/// What to do next, printed once the node is listening. `exe` is this binary, so the MCP line
-/// can be pasted from any directory.
+/// `exe` is this binary's full path, so the MCP line can be pasted from any directory.
 fn banner(listen: &str, grpc: Option<&str>, public_url: Option<&str>, exe: &str) -> String {
     let local = |a: &str| format!("http://{}", a.replace("0.0.0.0", "127.0.0.1").replace("[::]", "127.0.0.1"));
     let url = local(listen);
@@ -228,16 +219,16 @@ async fn main() -> Result<()> {
     let repo = open_repo(&file, &cfg, first);
     let dashboards = engine::dashboards::load(&cfg.dashboards.dir)?;
     let listen = cfg.server.listen.clone();
-    // Bind first: a second node on a taken port stops here, before it opens (or moves aside) any
-    // file the running node uses.
+    // Bind first: a second node on a taken port stops here, before it touches any file the
+    // running node uses.
     let listener =
         tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("binding {listen} (is another tiny-eye running?)"))?;
     let mut grpc_listen = cfg.server.otlp_grpc_addr();
     let grpc_listener = match &grpc_listen {
         Some(addr) => match tokio::net::TcpListener::bind(addr).await {
             Ok(l) => Some(l),
-            // gRPC is on by default; the default port is often taken already (a local OTel
-            // Collector receiving gRPC). Start without it rather than refuse to start.
+            // The default port is often taken by a local OTel Collector. Start without gRPC
+            // rather than refuse to start.
             Err(e) if cfg.server.otlp_grpc_listen == Config::from_layers(None, &[])?.server.otlp_grpc_listen => {
                 tracing::warn!(
                     "OTLP/gRPC is off: binding {addr} failed ({e}); set server.otlp_grpc_listen to a free port, or \"\" to silence this"
@@ -265,7 +256,7 @@ async fn main() -> Result<()> {
     if state.oauth.is_some() {
         eprintln!("  OAuth         sign-in for remote MCP clients at {}/mcp\n", public_url.as_deref().unwrap_or_default());
     }
-    // SIGINT (Ctrl-C) or SIGTERM (containers, systemd): stop serving on both listeners, then flush.
+    // SIGTERM comes from containers and systemd.
     let (down_tx, down_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");

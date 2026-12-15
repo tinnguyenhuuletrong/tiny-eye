@@ -1,6 +1,5 @@
-// A small shop with a realistic shape: browsing is fast, search is slower, checkout calls the
-// payments service, which is sometimes slow and sometimes fails. One file, two roles:
-// SERVICE=shop-api (port 3000) or SERVICE=payments (port 3001).
+// One file, two roles: SERVICE=shop-api (port 3000) or SERVICE=payments (port 3001).
+// Browsing is fast, search slower; checkout calls payments, which is sometimes slow or fails.
 import "./telemetry"; // first: registers the global tracer, meter and logger providers
 import { context, logs, metrics, propagation, ROOT_CONTEXT, SeverityNumber, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import type { BunRequest } from "bun";
@@ -17,7 +16,7 @@ const meter = metrics.getMeter(SERVICE);
 const tracer = trace.getTracer(SERVICE);
 const orders = meter.createCounter("shop.orders", { description: "Orders placed" });
 const cartItems = meter.createUpDownCounter("shop.cart.items", { description: "Items currently in carts" });
-// Seconds need second-scale buckets: the SDK's default boundaries (0, 5, 10, 25 …) assume milliseconds.
+// The SDK's default buckets (0, 5, 10, 25 …) assume milliseconds; these are seconds.
 const paymentDuration = meter.createHistogram("payments.authorize.duration", {
   unit: "s",
   description: "Card authorization time",

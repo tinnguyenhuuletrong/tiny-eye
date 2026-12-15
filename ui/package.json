@@ -7,7 +7,9 @@
     "gen": "openapi-typescript ../api/openapi.yaml -o src/api.gen.ts",
     "dev": "npm run gen && vite",
     "build": "npm run gen && tsc --noEmit && vite build && vite build --config vite.app.config.ts",
-    "typecheck": "npm run gen && tsc --noEmit"
+    "typecheck": "npm run gen && tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write ."
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
@@ -17,6 +19,7 @@
   },
   "devDependencies": {
     "@babel/core": "^7.29.17",
+    "@biomejs/biome": "2.6.10",
     "@preact/preset-vite": "2.10.6",
     "openapi-typescript": "7.13.0",
     "typescript": "5.9.3",

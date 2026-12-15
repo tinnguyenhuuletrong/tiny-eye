@@ -206,51 +206,60 @@ fn main() {
             assert!(t.columns.iter().any(|x| &x.name == c), "schema/tables.yaml: {name} names unknown column {c}");
         }
         let cn = camel(name);
-        // schema
-        writeln!(w, "fn {name}_schema() -> SchemaRef {{\n    static S: std::sync::LazyLock<SchemaRef> = std::sync::LazyLock::new(|| {{\n        Arc::new(Schema::new(vec![").unwrap();
-        for c in &t.columns {
-            writeln!(w, "            Field::new({:?}, {}, {}),", c.name, mapping(&c.ty).3, c.nullable).unwrap();
-        }
-        writeln!(w, "        ]).with_metadata(std::collections::HashMap::from([(\"schema_version\".to_string(), SCHEMA_VERSION.to_string())])))\n    }});\n    S.clone()\n}}\n").unwrap();
-        // row
-        if let Some(d) = &t.doc {
-            writeln!(w, "/// {d}").unwrap();
-        }
-        writeln!(w, "#[derive(Clone, Debug, Default, PartialEq)]\npub struct {cn}Row {{").unwrap();
-        for c in &t.columns {
-            let rt = mapping(&c.ty).0;
-            if c.nullable {
-                writeln!(w, "    pub {}: Option<{rt}>,", c.name).unwrap();
-            } else {
-                writeln!(w, "    pub {}: {rt},", c.name).unwrap();
-            }
-        }
-        writeln!(w, "}}\n").unwrap();
-        // builder
-        writeln!(w, "pub struct {cn}Builder {{").unwrap();
-        for c in &t.columns {
-            writeln!(w, "    {}: {},", c.name, mapping(&c.ty).1).unwrap();
-        }
-        writeln!(w, "    rows: usize,\n}}\n").unwrap();
-        writeln!(w, "impl Default for {cn}Builder {{\n    fn default() -> Self {{\n        Self {{").unwrap();
-        for c in &t.columns {
-            writeln!(w, "            {}: {},", c.name, mapping(&c.ty).2).unwrap();
-        }
-        writeln!(w, "            rows: 0,\n        }}\n    }}\n}}\n").unwrap();
-        writeln!(w, "impl {cn}Builder {{").unwrap();
-        writeln!(w, "    pub fn append(&mut self, row: &{cn}Row) {{").unwrap();
-        for c in &t.columns {
-            writeln!(w, "        {};", append_stmt(c)).unwrap();
-        }
-        writeln!(w, "        self.rows += 1;\n    }}").unwrap();
-        writeln!(w, "    pub fn len(&self) -> usize {{ self.rows }}").unwrap();
-        writeln!(w, "    pub fn is_empty(&self) -> bool {{ self.rows == 0 }}").unwrap();
-        writeln!(w, "    pub fn finish(&mut self) -> RecordBatch {{\n        let cols: Vec<ArrayRef> = vec![").unwrap();
-        for c in &t.columns {
-            writeln!(w, "            Arc::new(self.{}.finish()),", c.name).unwrap();
-        }
-        writeln!(w, "        ];\n        self.rows = 0;\n        RecordBatch::try_new({name}_schema(), cols).expect(\"generated schema matches builders\")\n    }}\n}}\n").unwrap();
+        write_schema(w, name, t);
+        write_row(w, &cn, t);
+        write_builder(w, name, &cn, t);
     }
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("tables.rs");
     std::fs::write(out, o).unwrap();
+}
+
+fn write_schema(w: &mut String, name: &str, t: &Table) {
+    writeln!(w, "fn {name}_schema() -> SchemaRef {{\n    static S: std::sync::LazyLock<SchemaRef> = std::sync::LazyLock::new(|| {{\n        Arc::new(Schema::new(vec![").unwrap();
+    for c in &t.columns {
+        writeln!(w, "            Field::new({:?}, {}, {}),", c.name, mapping(&c.ty).3, c.nullable).unwrap();
+    }
+    writeln!(w, "        ]).with_metadata(std::collections::HashMap::from([(\"schema_version\".to_string(), SCHEMA_VERSION.to_string())])))\n    }});\n    S.clone()\n}}\n").unwrap();
+}
+
+fn write_row(w: &mut String, cn: &str, t: &Table) {
+    if let Some(d) = &t.doc {
+        writeln!(w, "/// {d}").unwrap();
+    }
+    writeln!(w, "#[derive(Clone, Debug, Default, PartialEq)]\npub struct {cn}Row {{").unwrap();
+    for c in &t.columns {
+        let rt = mapping(&c.ty).0;
+        if c.nullable {
+            writeln!(w, "    pub {}: Option<{rt}>,", c.name).unwrap();
+        } else {
+            writeln!(w, "    pub {}: {rt},", c.name).unwrap();
+        }
+    }
+    writeln!(w, "}}\n").unwrap();
+}
+
+fn write_builder(w: &mut String, name: &str, cn: &str, t: &Table) {
+    writeln!(w, "pub struct {cn}Builder {{").unwrap();
+    for c in &t.columns {
+        writeln!(w, "    {}: {},", c.name, mapping(&c.ty).1).unwrap();
+    }
+    writeln!(w, "    rows: usize,\n}}\n").unwrap();
+    writeln!(w, "impl Default for {cn}Builder {{\n    fn default() -> Self {{\n        Self {{").unwrap();
+    for c in &t.columns {
+        writeln!(w, "            {}: {},", c.name, mapping(&c.ty).2).unwrap();
+    }
+    writeln!(w, "            rows: 0,\n        }}\n    }}\n}}\n").unwrap();
+    writeln!(w, "impl {cn}Builder {{").unwrap();
+    writeln!(w, "    pub fn append(&mut self, row: &{cn}Row) {{").unwrap();
+    for c in &t.columns {
+        writeln!(w, "        {};", append_stmt(c)).unwrap();
+    }
+    writeln!(w, "        self.rows += 1;\n    }}").unwrap();
+    writeln!(w, "    pub fn len(&self) -> usize {{ self.rows }}").unwrap();
+    writeln!(w, "    pub fn is_empty(&self) -> bool {{ self.rows == 0 }}").unwrap();
+    writeln!(w, "    pub fn finish(&mut self) -> RecordBatch {{\n        let cols: Vec<ArrayRef> = vec![").unwrap();
+    for c in &t.columns {
+        writeln!(w, "            Arc::new(self.{}.finish()),", c.name).unwrap();
+    }
+    writeln!(w, "        ];\n        self.rows = 0;\n        RecordBatch::try_new({name}_schema(), cols).expect(\"generated schema matches builders\")\n    }}\n}}\n").unwrap();
 }

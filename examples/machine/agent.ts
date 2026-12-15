@@ -1,13 +1,7 @@
 #!/usr/bin/env bun
-// Machine agent: sends this computer's CPU, memory, load, network, disk and busiest processes to
-// tiny-eye as OTLP/HTTP JSON every few seconds, plus a WARN log when a process pins a CPU core.
-// No dependencies (Bun 1.x). macOS and Linux.
-//
-//   bun examples/machine/agent.ts                  (or: make machine-agent)
-//
-// Env: OTEL_EXPORTER_OTLP_ENDPOINT (default http://127.0.0.1:7070), MACHINE_NAME (default: hostname),
-//      MACHINE_INTERVAL seconds (default 5), MACHINE_TOP processes to report (default 8),
-//      MACHINE_PROCESSES=user to report only processes of the user running the agent (default: all).
+// Sends this computer's CPU, memory, load, network, disk and busiest processes to tiny-eye as
+// OTLP/HTTP JSON, plus a WARN log when a process pins a core. No dependencies; macOS and Linux.
+// Run: `make machine-agent`. Settings (MACHINE_*): see README.md.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
@@ -29,7 +23,6 @@ const tryRead = <T>(f: () => T, fallback: T): T => {
   }
 };
 
-// ---------- readings ----------
 type Cpu = { user: number; system: number; idle: number; other: number };
 let lastCpu: Cpu | null = null;
 function cpuUtilization() {
@@ -128,7 +121,6 @@ function processes(): Proc[] {
     .slice(0, TOP);
 }
 
-// ---------- OTLP JSON ----------
 const attrs = (o: Record<string, string | number>) => Object.entries(o).map(([key, v]) => ({ key, value: { stringValue: String(v) } }));
 const resource = {
   attributes: attrs({ "service.name": "machine", "service.instance.id": NAME, "host.name": NAME, "os.type": process.platform }),
@@ -199,8 +191,8 @@ async function tick() {
     );
   if (fs) metrics.push(gauge("system.filesystem.utilization", "1", [pt(fs.used / (fs.used + fs.free), { mountpoint: MOUNT })]));
   const procs = tryRead(processes, []);
-  // A process that left the top list (or exited) gets a staleness marker (OTLP "no recorded value"),
-  // so tiny-eye stops showing its last value instead of carrying it forward for 5 minutes.
+  // A process that left the top list gets a staleness marker, so tiny-eye stops showing its
+  // last value instead of carrying it forward for 5 minutes.
   const now_keys = new Map(procs.map(p => [`${p.name}\u0000${p.pid}`, { process_name: p.name, pid: p.pid }]));
   const gone = [...reported].filter(([k]) => !now_keys.has(k)).map(([, a]) => ({ timeUnixNano: now, flags: 1, attributes: attrs(a) }));
   reported = now_keys;
@@ -208,7 +200,7 @@ async function tick() {
   metrics.push(gauge("process.memory.usage", "By", [...procs.map(p => pt(p.rss, { process_name: p.name, pid: p.pid })), ...gone]));
   await post("/v1/metrics", { resourceMetrics: [{ resource, scopeMetrics: [{ scope: { name: "tiny-eye-machine-agent" }, metrics }] }] });
 
-  // A WARN log when a process holds >= 80 % of a core for three intervals in a row (at most every 5 min).
+  // WARN when a process holds >= 80 % of a core for three intervals in a row, at most every 5 min.
   const logs = [];
   for (const p of procs) {
     const n = p.cpu >= 0.8 ? (hot.get(p.pid) ?? 0) + 1 : 0;

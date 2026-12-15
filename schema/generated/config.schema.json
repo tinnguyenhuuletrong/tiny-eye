@@ -10,12 +10,12 @@
       "type": "object",
       "properties": {
         "id": {
-          "description": "Node id, unique among the nodes sharing `storage.url`. With `region` it names the node's\nobject prefix `<region>/<id>/`; empty falls back to the default.",
+          "description": "Unique among the nodes sharing `storage.url`; the object prefix is `<region>/<id>/`.\nEmpty means the default.",
           "type": "string",
           "default": "node-0"
         },
         "region": {
-          "description": "Region label stamped on rows (one bucket per region, SPEC §12); first part of the node's\nobject prefix. Empty falls back to the default.",
+          "description": "Stamped on rows (one bucket per region, SPEC §12). Empty means the default.",
           "type": "string",
           "default": "local"
         },
@@ -95,7 +95,7 @@
       "type": "object",
       "properties": {
         "url": {
-          "description": "A DuckDB file path, or `postgres:<libpq conninfo>` (then both fleet intervals must be `0s`:\na fleet publishes and reads catalog files).",
+          "description": "A DuckDB file, or `postgres:<libpq conninfo>` (then both fleet intervals must be `0s`).",
           "type": "string",
           "default": "./data/catalog.ducklake"
         }
@@ -107,7 +107,7 @@
       "type": "object",
       "properties": {
         "extension_dir": {
-          "description": "`<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` stands for the directory\nof the running binary. Empty = auto-install; so is the default when its directory is\nmissing. A directory set in config must exist.",
+          "description": "`<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` is the binary's directory.\nEmpty, or a missing default, installs from the network. A directory you set must exist.",
           "type": "string",
           "default": "{exe_dir}/duckdb_ext"
         },
@@ -207,7 +207,7 @@
           "default": "1h"
         },
         "snapshot_grace": {
-          "description": "A catalog snapshot is expired once a newer one has existed this long; only then are the\nfiles no newer snapshot references deleted. At least `fleet.publish_interval + 3 ×\nfleet.refresh_interval + query.timeout`, so a catalog copy another node may still be\nreading never names a deleted file (readers drop a copy older than the smaller of their own\nand the publisher's grace minus twice their refresh interval and their query timeout).",
+          "description": "A catalog snapshot expires once a newer one has existed this long; only then are its files\ndeleted. At least `fleet.publish_interval + 3 × fleet.refresh_interval + query.timeout`, so\na catalog copy another node may still read never names a deleted file.",
           "$ref": "#/$defs/Duration",
           "default": "10m"
         }
@@ -224,22 +224,22 @@
           "default": "30s"
         },
         "refresh_interval": {
-          "description": "Look for the catalog copies of other nodes sharing `storage.url` this often and query their\ndata with this node's; `0s` = never. A refresh gives up the listing and downloads not done\nwithin this time. Copies too old to be safe are skipped (see `coordinator.snapshot_grace`).",
+          "description": "Look for other nodes' catalog copies this often and query their data too; `0s` = never.\nA refresh gives up what is not done in this time. Copies too old to be safe are skipped.",
           "$ref": "#/$defs/Interval",
           "default": "30s"
         },
         "dir": {
-          "description": "Local directory for downloaded catalog copies: they live in `<dir>/<node.id>/` (this node's\nid), which is emptied at start.",
+          "description": "Local directory for downloaded catalog copies, in `<dir>/<node.id>/`. Emptied at start.",
           "type": "string",
           "default": "./data/fleet"
         },
         "max_copy_bytes": {
-          "description": "A catalog copy of another node that unpacks to more than this is refused (copies come from\nshared storage and are not trusted).",
+          "description": "A catalog copy that unpacks to more than this is refused (copies are not trusted).",
           "$ref": "#/$defs/ByteSize",
           "default": "256MB"
         },
         "max_nodes": {
-          "description": "At most this many other nodes are attached; more are left out (and counted in\n`fleet_errors`). Nodes already attached keep their place, then the rest by id. Bounds the\ndisk and the views a party that can write to shared storage can make this node use.",
+          "description": "At most this many other nodes are attached: those attached keep their place, then the\nrest by id. The others are left out and counted once in `fleet_errors`.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
@@ -337,7 +337,7 @@
       "type": "object",
       "properties": {
         "path": {
-          "description": "Node-local DuckDB file holding materialized points; empty keeps them in memory (they are\nderived data: losing them only means computing the uncovered range again).",
+          "description": "Local DuckDB file for materialized points (derived data); empty keeps them in memory.",
           "type": "string",
           "default": "./data/materialized.duckdb"
         },
@@ -347,7 +347,7 @@
           "default": "15s"
         },
         "settle": {
-          "description": "A step is stored once it is this old. A sample that arrives later than this for a stored\nstep makes the next tick recompute the stored steps from its timestamp on, so stored points\nnever miss accepted data; a larger value stores later and recomputes less often.",
+          "description": "A step is stored once it is this old. A later sample for a stored step makes the next tick\nrecompute from it, so stored points never miss data.",
           "$ref": "#/$defs/Duration",
           "default": "5m"
         },
@@ -359,14 +359,14 @@
           "default": 64
         },
         "max_points_per_panel": {
-          "description": "Stored points kept per panel. Past it the oldest steps are dropped (a read computes them\nagain), so a wide panel (many series per step) cannot grow the store without bound. A\npanel that cannot hold at least 240 steps (1 h at 15 s) is not stored at all.",
+          "description": "Stored points kept per panel; past it the oldest steps are dropped (reads compute them\nagain). A panel that cannot hold 240 steps (1 h at 15 s) is not stored.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
           "default": 1000000
         },
         "max_slice_points": {
-          "description": "Points one background slice may produce (computed and written in one statement). The\nslice length adapts to the panel's width, so the working memory of a tick stays bounded.",
+          "description": "Points one background slice may compute and write at once; bounds a tick's working memory.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
@@ -383,11 +383,11 @@
       "type": "object",
       "properties": {
         "id": {
-          "description": "Node id, unique among the nodes sharing `storage.url`. With `region` it names the node's\nobject prefix `<region>/<id>/`; empty falls back to the default.",
+          "description": "Unique among the nodes sharing `storage.url`; the object prefix is `<region>/<id>/`.\nEmpty means the default.",
           "type": "string"
         },
         "region": {
-          "description": "Region label stamped on rows (one bucket per region, SPEC §12); first part of the node's\nobject prefix. Empty falls back to the default.",
+          "description": "Stamped on rows (one bucket per region, SPEC §12). Empty means the default.",
           "type": "string"
         },
         "tenant": {
@@ -456,7 +456,7 @@
       "type": "object",
       "properties": {
         "url": {
-          "description": "A DuckDB file path, or `postgres:<libpq conninfo>` (then both fleet intervals must be `0s`:\na fleet publishes and reads catalog files).",
+          "description": "A DuckDB file, or `postgres:<libpq conninfo>` (then both fleet intervals must be `0s`).",
           "type": "string"
         }
       },
@@ -466,7 +466,7 @@
       "type": "object",
       "properties": {
         "extension_dir": {
-          "description": "`<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` stands for the directory\nof the running binary. Empty = auto-install; so is the default when its directory is\nmissing. A directory set in config must exist.",
+          "description": "`<dir>/<duckdb version>/<platform>/*.duckdb_extension`; `{exe_dir}` is the binary's directory.\nEmpty, or a missing default, installs from the network. A directory you set must exist.",
           "type": "string"
         },
         "threads": {
@@ -580,7 +580,7 @@
           "$ref": "#/$defs/Duration"
         },
         "snapshot_grace": {
-          "description": "A catalog snapshot is expired once a newer one has existed this long; only then are the\nfiles no newer snapshot references deleted. At least `fleet.publish_interval + 3 ×\nfleet.refresh_interval + query.timeout`, so a catalog copy another node may still be\nreading never names a deleted file (readers drop a copy older than the smaller of their own\nand the publisher's grace minus twice their refresh interval and their query timeout).",
+          "description": "A catalog snapshot expires once a newer one has existed this long; only then are its files\ndeleted. At least `fleet.publish_interval + 3 × fleet.refresh_interval + query.timeout`, so\na catalog copy another node may still read never names a deleted file.",
           "$ref": "#/$defs/Duration"
         }
       },
@@ -594,19 +594,19 @@
           "$ref": "#/$defs/Interval"
         },
         "refresh_interval": {
-          "description": "Look for the catalog copies of other nodes sharing `storage.url` this often and query their\ndata with this node's; `0s` = never. A refresh gives up the listing and downloads not done\nwithin this time. Copies too old to be safe are skipped (see `coordinator.snapshot_grace`).",
+          "description": "Look for other nodes' catalog copies this often and query their data too; `0s` = never.\nA refresh gives up what is not done in this time. Copies too old to be safe are skipped.",
           "$ref": "#/$defs/Interval"
         },
         "dir": {
-          "description": "Local directory for downloaded catalog copies: they live in `<dir>/<node.id>/` (this node's\nid), which is emptied at start.",
+          "description": "Local directory for downloaded catalog copies, in `<dir>/<node.id>/`. Emptied at start.",
           "type": "string"
         },
         "max_copy_bytes": {
-          "description": "A catalog copy of another node that unpacks to more than this is refused (copies come from\nshared storage and are not trusted).",
+          "description": "A catalog copy that unpacks to more than this is refused (copies are not trusted).",
           "$ref": "#/$defs/ByteSize"
         },
         "max_nodes": {
-          "description": "At most this many other nodes are attached; more are left out (and counted in\n`fleet_errors`). Nodes already attached keep their place, then the rest by id. Bounds the\ndisk and the views a party that can write to shared storage can make this node use.",
+          "description": "At most this many other nodes are attached: those attached keep their place, then the\nrest by id. The others are left out and counted once in `fleet_errors`.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -744,7 +744,7 @@
       "type": "object",
       "properties": {
         "path": {
-          "description": "Node-local DuckDB file holding materialized points; empty keeps them in memory (they are\nderived data: losing them only means computing the uncovered range again).",
+          "description": "Local DuckDB file for materialized points (derived data); empty keeps them in memory.",
           "type": "string"
         },
         "resolution": {
@@ -752,7 +752,7 @@
           "$ref": "#/$defs/Duration"
         },
         "settle": {
-          "description": "A step is stored once it is this old. A sample that arrives later than this for a stored\nstep makes the next tick recompute the stored steps from its timestamp on, so stored points\nnever miss accepted data; a larger value stores later and recomputes less often.",
+          "description": "A step is stored once it is this old. A later sample for a stored step makes the next tick\nrecompute from it, so stored points never miss data.",
           "$ref": "#/$defs/Duration"
         },
         "max_panels": {
@@ -762,13 +762,13 @@
           "minimum": 0
         },
         "max_points_per_panel": {
-          "description": "Stored points kept per panel. Past it the oldest steps are dropped (a read computes them\nagain), so a wide panel (many series per step) cannot grow the store without bound. A\npanel that cannot hold at least 240 steps (1 h at 15 s) is not stored at all.",
+          "description": "Stored points kept per panel; past it the oldest steps are dropped (reads compute them\nagain). A panel that cannot hold 240 steps (1 h at 15 s) is not stored.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "max_slice_points": {
-          "description": "Points one background slice may produce (computed and written in one statement). The\nslice length adapts to the panel's width, so the working memory of a tick stays bounded.",
+          "description": "Points one background slice may compute and write at once; bounds a tick's working memory.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

@@ -1,5 +1,4 @@
-//! Materialized panels answer exactly what the raw query answers on the same grid: stored points
-//! for the covered range, computed steps before it and in the unsettled tail.
+//! Materialized panels answer exactly what the raw query answers on the same grid.
 
 #![allow(clippy::unwrap_used)]
 
@@ -25,14 +24,12 @@ fn config_with(dir: &std::path::Path, extra: &str) -> Config {
     Config::from_layers(Some(&yaml), &[]).unwrap()
 }
 
-/// Deterministic noise in [0, 1).
 fn noise(i: i64, s: u64) -> f64 {
     let x = (i as u64).wrapping_mul(6364136223846793005).wrapping_add(s.wrapping_mul(1442695040888963407));
     ((x >> 11) as f64) / ((1u64 << 53) as f64)
 }
 
-/// 3 h of samples every 15 s ending at `end`: a counter per (job, code) with one reset, and a
-/// gauge per host.
+/// Every 15 s: a counter per (job, code) with one reset, a gauge per host, a histogram per job.
 fn rows(end: i64, from: i64) -> Rows {
     let mut r = Rows::default();
     let mut add = |name: &str, labels: Labels, f: &dyn Fn(i64) -> f64| {
@@ -60,7 +57,6 @@ fn rows(end: i64, from: i64) -> Rows {
     for h in 0..3u64 {
         add("temp", [("host".to_string(), format!("h{h}"))].into(), &move |i| 40.0 + 20.0 * noise(i, 100 + h));
     }
-    // A latency histogram per job: cumulative bucket counters.
     for (j, job) in ["api", "web"].iter().enumerate() {
         for (b, le) in ["0.1", "0.5", "1", "+Inf"].iter().enumerate() {
             let s = 200 + (j * 4 + b) as u64;
@@ -188,8 +184,7 @@ fn assert_same(name: &str, mat: &Out, raw: &Out) {
     }
 }
 
-/// The raw query at the timestamps a materialized read answers: the step-aligned grid inside
-/// `[from, to]`, plus `to` itself when it is not on the grid.
+/// The raw query on the step grid inside `[from, to]`, plus `to` when it is off the grid.
 async fn raw_on_grid(n: &Node, q: &serde_json::Value, from: i64, to: i64, step: i64) -> Out {
     let mut q = q.clone();
     let (f, t) = ((from + step - 1) / step * step, to / step * step);
@@ -205,6 +200,23 @@ async fn raw_on_grid(n: &Node, q: &serde_json::Value, from: i64, to: i64, step: 
         }
     }
     out
+}
+
+/// A sender's backlog: a new job's counter for 40 minutes that are already stored.
+fn late_job_backlog(now: i64) -> Rows {
+    let mut late = Rows::default();
+    let labels: Labels = [("job".to_string(), "late".to_string()), ("code".to_string(), "200".to_string())].into();
+    let id = engine::ids::series_id("default", "local", "reqs_total", &labels);
+    late.series.push(MetricsSeriesRow { series_id: id, metric_name: "reqs_total".into(), labels, ..Default::default() });
+    for i in 0..160 {
+        late.points.push(MetricsPointsRow {
+            series_id: id,
+            timestamp_ms: now - 50 * 60_000 + i * 15_000,
+            value: (i * 7) as f64,
+            ..Default::default()
+        });
+    }
+    late
 }
 
 async fn node(dir: &std::path::Path) -> Arc<Node> {
@@ -225,8 +237,7 @@ async fn materialized_reads_equal_raw_reads() {
     let stored = n.materialize_since(now - 2 * 3_600_000, now).await.unwrap();
     assert!(stored > 0, "points were stored");
 
-    // (range, step): inside the coverage, reaching before it (computed head), and steps that are
-    // multiples of the 15 s resolution. Every range ends in the unsettled tail (computed).
+    // Ranges inside the coverage and reaching before it; each ends in the unsettled tail.
     for (range, step) in [(3_600_000, 15_000), (3 * 3_600_000, 60_000), (150 * 60_000, 120_000), (20 * 60_000, 30_000)] {
         let (from, to) = (now - range, now);
         for (name, mut q) in panels() {
@@ -263,14 +274,13 @@ async fn reads_fall_back_to_raw_when_the_store_cannot_help() {
     q["queries"][0]["fn"]["window"] = "1m".into();
     assert!(n.query(&q.to_string()).await.unwrap().materialized.is_none());
 
-    // Unregistered: points are forgotten, reads are raw.
     let (_, mut q) = panels().remove(0);
     q["time"] = serde_json::json!({"from": "-1h", "step": "15s"});
     n.set_materialized(vec![]);
     n.materialize(now).await.unwrap();
     assert!(n.query(&q.to_string()).await.unwrap().materialized.is_none());
 
-    // Registered again from scratch with the background call: no backfill, only the horizon step.
+    // The background call never backfills: only the horizon step is stored.
     n.set_materialized(panels());
     n.materialize(now).await.unwrap();
     let info = n.query(&q.to_string()).await.unwrap().materialized.unwrap();
@@ -305,20 +315,7 @@ async fn late_samples_are_recomputed() {
     n.ingest(rows(now, now - 2 * 3_600_000)).await.unwrap();
     n.set_materialized(panels());
     n.materialize_since(now - 3_600_000, now).await.unwrap();
-    // A sender's backlog arrives: a new job's counter for 40 minutes that are already stored.
-    let mut late = Rows::default();
-    let labels: Labels = [("job".to_string(), "late".to_string()), ("code".to_string(), "200".to_string())].into();
-    let id = engine::ids::series_id("default", "local", "reqs_total", &labels);
-    late.series.push(MetricsSeriesRow { series_id: id, metric_name: "reqs_total".into(), labels, ..Default::default() });
-    for i in 0..160 {
-        late.points.push(MetricsPointsRow {
-            series_id: id,
-            timestamp_ms: now - 50 * 60_000 + i * 15_000,
-            value: (i * 7) as f64,
-            ..Default::default()
-        });
-    }
-    n.ingest(late).await.unwrap();
+    n.ingest(late_job_backlog(now)).await.unwrap();
     n.materialize(now).await.unwrap();
     let (_, mut q) = panels().remove(0);
     q["time"] = serde_json::json!({"from": now - 3_600_000, "to": now, "step": "15000ms"});
@@ -349,8 +346,6 @@ async fn nothing_is_forgotten_before_panels_are_registered() {
     assert!(info.stored_points > 100, "stored points survived an unregistered tick: {}", info.stored_points);
 }
 
-// ---- memory and disk bounds: the store must not grow without limit ----
-
 fn temp_panel() -> (String, serde_json::Value) {
     panels().into_iter().find(|(n, _)| n == "t/temp").unwrap()
 }
@@ -367,14 +362,12 @@ async fn a_panel_keeps_at_most_max_points_and_still_answers_exactly() {
     let now = now_ms() / 15_000 * 15_000;
     n.ingest(rows(now, now - 3 * 3_600_000)).await.unwrap();
     n.set_materialized(vec![temp_panel()]);
-    // Catching up over 2 h (480 steps, 1,440 points) must end up trimmed to the newest steps.
     n.materialize_since(now - 2 * 3_600_000, now).await.unwrap();
     let kept = stored_points(&n).await;
     assert!((1..=1000).contains(&kept), "kept {kept} points, cap 1000");
     assert!(n.metrics.materialized_trimmed.load(std::sync::atomic::Ordering::Relaxed) > 0, "trimming is counted");
     assert_eq!(n.metrics.materialized_stored.load(std::sync::atomic::Ordering::Relaxed) as i64, kept, "the gauge matches the store");
 
-    // The trimmed head is computed on read: the answer is still the raw one.
     let (_, mut q) = temp_panel();
     let (from, to) = (now - 2 * 3_600_000 + 7_000, now);
     q["time"] = serde_json::json!({"from": from, "to": to, "step": "15000ms"});
@@ -384,7 +377,6 @@ async fn a_panel_keeps_at_most_max_points_and_still_answers_exactly() {
     assert!(info.computed_steps > 100, "the dropped head is computed: {info:?}");
     assert_same("trimmed panel", &shape(&mat), &raw_on_grid(&n, &q, from, to, 15_000).await);
 
-    // Ticks keep it bounded as time advances.
     for k in 1..=20 {
         n.materialize(now + k * 15_000).await.unwrap();
     }
@@ -414,7 +406,6 @@ async fn a_panel_too_wide_for_the_cap_is_not_stored() {
     let mut q = wide.1.clone();
     q["time"] = serde_json::json!({"from": "-30m", "step": "15s"});
     assert!(n.query(&q.to_string()).await.unwrap().materialized.is_none(), "its reads are computed raw");
-    // The narrow panel is unaffected.
     let (_, mut t) = temp_panel();
     t["time"] = serde_json::json!({"from": "-30m", "step": "15s"});
     assert!(n.query(&t.to_string()).await.unwrap().materialized.is_some());
@@ -436,9 +427,8 @@ async fn a_slice_never_produces_more_than_max_slice_points() {
     let now = now_ms() / 15_000 * 15_000;
     n.ingest(rows(now, now - 3 * 3_600_000)).await.unwrap();
     n.set_materialized(vec![temp_panel()]);
-    let first = n.materialize(now - 2 * 3_600_000).await.unwrap(); // starts at the horizon, learns the width
+    let first = n.materialize(now - 2 * 3_600_000).await.unwrap();
     assert!(first > 0);
-    // 240 steps behind: caught up slice by slice.
     let mut ticks = 0;
     loop {
         let stored = n.materialize(now - 3_600_000).await.unwrap();
@@ -461,23 +451,10 @@ async fn a_late_sample_in_the_wal_is_recomputed_after_a_crash() {
         n.ingest(rows(now, now - 2 * 3_600_000)).await.unwrap();
         n.set_materialized(panels());
         n.materialize_since(now - 3_600_000, now).await.unwrap();
-        // A backlog for stored steps is acknowledged (it is in the WAL), then the process dies
-        // before the next tick: the in-memory note of it is lost.
-        let mut late = Rows::default();
-        let labels: Labels = [("job".to_string(), "late".to_string()), ("code".to_string(), "200".to_string())].into();
-        let id = engine::ids::series_id("default", "local", "reqs_total", &labels);
-        late.series.push(MetricsSeriesRow { series_id: id, metric_name: "reqs_total".into(), labels, ..Default::default() });
-        for i in 0..160 {
-            late.points.push(MetricsPointsRow {
-                series_id: id,
-                timestamp_ms: now - 50 * 60_000 + i * 15_000,
-                value: (i * 7) as f64,
-                ..Default::default()
-            });
-        }
-        n.ingest(late).await.unwrap();
+        n.ingest(late_job_backlog(now)).await.unwrap();
+        // The process dies before the next tick: the in-memory late note is lost.
     }
-    let n = node(dir.path()).await; // replays the WAL
+    let n = node(dir.path()).await;
     n.set_materialized(panels());
     n.materialize(now).await.unwrap();
     let (_, mut q) = panels().remove(0);

@@ -14,8 +14,8 @@ pub struct S3Secret {
 
 #[derive(Clone, Debug)]
 pub struct DuckSettings {
-    /// Directory laid out as `<dir>/<duckdb version>/<platform>/*.duckdb_extension`; empty, or a
-    /// directory that does not exist (logged), = DuckDB's default directory with auto-install.
+    /// `<dir>/<duckdb version>/<platform>/*.duckdb_extension`; empty = DuckDB's default directory
+    /// with auto-install.
     pub extension_dir: String,
     pub threads: usize,
     pub memory_limit: String,
@@ -30,8 +30,7 @@ impl Default for DuckSettings {
 /// An in-memory DuckDB database with icu (DuckLake needs TIMESTAMPTZ math) + ducklake + httpfs.
 pub fn open(s: &DuckSettings) -> Result<Connection> {
     let mut cfg = Config::default().threads(s.threads as i64)?.max_memory(&s.memory_limit)?;
-    // Empty = DuckDB's own install (the config loader also empties a missing default). A directory
-    // that was set must exist: extensions are shipped, never installed at run time (D12).
+    // A directory that was set must exist: extensions are shipped, not installed at run time (D12).
     let dir = s.extension_dir.as_str();
     if !dir.is_empty() && !std::path::Path::new(dir).is_dir() {
         anyhow::bail!(
@@ -79,7 +78,7 @@ pub fn attach_lake(conn: &Connection, catalog: &str, data_path: &str) -> Result<
     }
     let q = |v: &str| v.replace('\'', "''");
     conn.execute_batch(&format!("ATTACH IF NOT EXISTS 'ducklake:{}' AS lake (DATA_PATH '{}')", q(catalog), q(data_path)))
-        // DuckDB's own message can repeat the connection string, password and all (security #75).
+        // DuckDB's own message can repeat the connection string, password and all.
         .map_err(|e| anyhow::anyhow!(crate::config::redact_url(&e.to_string())))
         .with_context(|| format!("attaching DuckLake catalog {}", crate::config::redact_url(catalog)))?;
     Ok(())
