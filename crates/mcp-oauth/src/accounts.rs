@@ -27,6 +27,8 @@ impl Default for Lockout {
 /// Password checks running at once. Each Argon2 check takes ~19 MiB and a core for ~50 ms; a
 /// flood beyond this is told to retry instead of exhausting the node.
 const CHECKS_AT_ONCE: usize = 4;
+/// How long a sign-in waits for a password-check slot before it is told the server is busy.
+const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One person who may sign in.
 #[derive(Debug, Clone)]
@@ -101,9 +103,11 @@ impl Accounts {
     /// the lock; `false` when the name is locked. A success clears the count ([`Self::succeeded`]).
     fn attempt(&self, name: &str, now: u64) -> bool {
         let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        // Bound the table: names are attacker-chosen.
+        // Bound the table: names are attacker-chosen. A configured account's count is never
+        // dropped, or a table full of locked made-up names would reset it on every attempt and
+        // the lock would never be reached (security #72).
         if f.len() > 10_000 {
-            f.retain(|_, (n, until)| *n >= self.lockout.failures && *until > now);
+            f.retain(|k, (n, until)| (*n >= self.lockout.failures && *until > now) || self.accounts.iter().any(|a| a.name == *k));
         }
         let e = f.entry(name.to_string()).or_insert((0, 0));
         if e.0 >= self.lockout.failures {
@@ -135,7 +139,9 @@ impl IdentityProvider for Accounts {
     async fn finish(&self, input: &HashMap<String, String>) -> Result<Principal, Refused> {
         let name = input.get("username").map(|s| s.trim().to_string()).unwrap_or_default();
         let password = input.get("password").cloned().unwrap_or_default();
-        let Ok(_permit) = self.checks.clone().try_acquire_owned() else {
+        // Waiters are served in arrival order, so a flood of sign-ins delays a real one instead
+        // of always taking the slots before it (security #72).
+        let Ok(Ok(_permit)) = tokio::time::timeout(CHECK_WAIT, self.checks.clone().acquire_owned()).await else {
             return Err(Refused::Busy("The server is busy. Try again in a moment.".into()));
         };
         if !self.attempt(&name, crate::now_s()) {
@@ -201,6 +207,23 @@ mod tests {
         );
     }
 
+    /// Security #72: once the table held more than 10,000 names, every attempt dropped the
+    /// half-way count of a real account, so a full table of locked fillers turned the lock off.
+    #[test]
+    fn a_full_table_never_forgets_a_real_account() {
+        let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
+        let now = crate::now_s();
+        for i in 0..10_001 {
+            for _ in 0..MAX_FAILURES {
+                acc.attempt(&format!("filler{i}"), now);
+            }
+        }
+        for _ in 0..MAX_FAILURES {
+            assert!(acc.attempt("me", now), "attempts before the lock are allowed");
+        }
+        assert!(!acc.attempt("me", now), "the real account is locked after {MAX_FAILURES} failures");
+    }
+
     #[tokio::test]
     async fn the_lockout_is_configurable() {
         let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }])
@@ -259,7 +282,24 @@ mod concurrency {
             }
         }
         assert!(wrong <= MAX_FAILURES as usize, "{wrong} passwords were checked; at most {MAX_FAILURES} may be");
-        assert!(busy > 0, "at most {CHECKS_AT_ONCE} Argon2 checks run at once; the rest are turned away");
+        assert!(busy <= 40, "busy only after waiting {CHECK_WAIT:?} for a slot");
+    }
+
+    /// Security #72: with every slot taken, a sign-in waits its turn instead of being refused at
+    /// once, so four flooding requests cannot keep everyone else out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sign_ins_wait_for_a_free_check() {
+        let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
+        let held = acc.checks.clone().acquire_many_owned(CHECKS_AT_ONCE as u32).await.unwrap();
+        let input = HashMap::from([("username".to_string(), "me".to_string()), ("password".to_string(), "pw".to_string())]);
+        let waiting = tokio::spawn({
+            let acc = acc.clone();
+            async move { acc.finish(&input).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "waits for a slot instead of answering busy");
+        drop(held);
+        assert!(waiting.await.unwrap().is_ok(), "signs in once a slot is free");
     }
 
     #[test]

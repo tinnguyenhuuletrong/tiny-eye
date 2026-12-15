@@ -250,7 +250,15 @@ fn redirect_uri_ok(uri: &str) -> bool {
     let Some((scheme, rest)) = uri.split_once(':') else { return false };
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
-        "https" => rest.starts_with("//") && rest.len() > 2,
+        // A host is required: the consent page shows it as the destination (security #81).
+        "https" => rest.strip_prefix("//").is_some_and(|r| {
+            let authority = r.split(['/', '?']).next().unwrap_or_default();
+            let host = match authority.strip_prefix('[') {
+                Some(v6) => v6.split(']').next().unwrap_or_default(),
+                None => authority.split(':').next().unwrap_or_default(),
+            };
+            !host.is_empty()
+        }),
         "http" => {
             let host = rest.strip_prefix("//").unwrap_or_default();
             let host = host.split(['/', '?']).next().unwrap_or_default();
@@ -879,6 +887,8 @@ mod tests {
             assert!(redirect_uri_ok(ok), "{ok}");
         }
         for bad in [
+            "https:///cb", // no host: the consent page would show an empty destination (security #81)
+            "https://:443/cb",
             "http://evil.example/cb",
             "http://localhost.evil.example/cb",
             "javascript:alert(1)",

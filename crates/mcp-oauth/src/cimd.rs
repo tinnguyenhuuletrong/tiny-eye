@@ -91,6 +91,14 @@ fn parse(id: &str, issuer: &str, loopback: bool) -> Result<(String, u16), String
         return bad("no host");
     }
     let host = host.to_ascii_lowercase();
+    // The fetch goes to the host as the URL parser reads it; the address check uses `host`. The
+    // two must be the same name, or a name the parser rewrites (`a%62`, a soft hyphen) could be
+    // checked as one address and connected to as another (security #80).
+    let parsed =
+        reqwest::Url::parse(id).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string()));
+    if parsed.as_deref() != Some(host.as_str()) {
+        return bad("a host that is not in its normal form");
+    }
     if !loopback && issuer_origin(issuer) == Some((host.clone(), port)) {
         return bad("it is this server's own address");
     }
@@ -344,6 +352,10 @@ mod tests {
             "https://user@claude.ai/meta",
             "https://claude.ai\\@evil/meta",
             "https:///meta",
+            // The URL parser normalizes these hosts, so the checked name and the fetched one
+            // would differ (security #80).
+            "https://a%62.attacker.example/meta",
+            "https://a\u{AD}b.attacker.example/meta",
             "https://te.example.com/clients/me",
             "https://TE.example.com/clients/me",
             "https://te.example.com:443/clients/me",
