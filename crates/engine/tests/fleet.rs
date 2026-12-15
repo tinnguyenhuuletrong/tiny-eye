@@ -323,6 +323,24 @@ async fn fleet_answers_like_one_node_that_received_everything() {
     assert!(files_under(&r.join("base-shared/objects/all/base"), "l0-") > 0);
 }
 
+/// Security #76: anyone who can write to shared storage could make a node download, keep and
+/// query an unbounded number of copies. `fleet.max_nodes` caps them; the ones attached stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_number_of_other_nodes_is_capped() {
+    let root = tempfile::tempdir().unwrap();
+    let (shared, r) = (root.path().join("shared"), root.path());
+    let a = open(&shared, r, "node-a", "eu", &[]).await;
+    let b = open(&shared, r, "node-b", "eu", &[]).await;
+    let c = open(&shared, r, "node-c", "eu", &[("FLEET__MAX_NODES", "1")]).await;
+    a.publish().await.unwrap();
+    assert_eq!(c.refresh_fleet(now_ms()).await.unwrap(), 1);
+    b.publish().await.unwrap();
+    let before = errors(&c);
+    assert_eq!(c.refresh_fleet(now_ms()).await.unwrap(), 1, "node-b is over fleet.max_nodes");
+    assert_eq!(errors(&c), before + 1, "a node left out counts in fleet_errors");
+    assert_eq!(files_under(&r.join("node-c/fleet/node-c"), "fleet_"), 1, "only one copy downloaded");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn other_nodes_rows_show_after_publish_and_refresh_own_rows_at_once() {
     let root = tempfile::tempdir().unwrap();

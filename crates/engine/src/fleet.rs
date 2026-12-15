@@ -171,10 +171,11 @@ pub(crate) struct State {
     attached: Vec<Attached>,
     /// Aliases no view names any more, with the time from which they may be detached.
     retired: Vec<(String, PathBuf, Instant)>,
-    /// Problems already logged: (manifest key or node id, what).
-    warned: HashSet<(String, String)>,
-    /// Refused copies and manifests: (manifest key, epoch, snapshot id).
-    rejected: HashSet<(String, i64, i64)>,
+    /// The problem last logged per manifest key or node id. One entry per name, and names no
+    /// longer listed are dropped, so a storage writer cannot grow it (security #76).
+    warned: HashMap<String, String>,
+    /// The refused copy per manifest key: (epoch, snapshot id). Bounded the same way.
+    rejected: HashMap<String, (i64, i64)>,
     /// Per node, the copy this node's rows include (loaded from `mat.fleet_seen` once).
     seen: HashMap<String, Seen>,
     seen_loaded: bool,
@@ -329,6 +330,10 @@ impl Node {
                 Some(e.context("listing the fleet's manifests"))
             }
             Ok(list) => {
+                let listed: HashSet<&str> =
+                    list.iter().flat_map(|(k, _)| [k.as_str(), k.trim_start_matches("_fleet/").trim_end_matches(".json")]).collect();
+                st.warned.retain(|k, _| listed.contains(k.as_str()));
+                st.rejected.retain(|k, _| listed.contains(k.as_str()));
                 for (key, modified) in list {
                     let Some(name) = key.strip_prefix("_fleet/").and_then(|k| k.strip_suffix(".json")) else { continue };
                     if name.contains('/') || name == own {
@@ -345,7 +350,7 @@ impl Node {
                         Err(e) => {
                             let content = is_rejected(&e);
                             let e = format!("{e:#}");
-                            let first = st.warned.insert((key.clone(), e.clone()));
+                            let first = st.warned.insert(key.clone(), e.clone()).as_ref() != Some(&e);
                             if first {
                                 tracing::warn!(key, error = %e, "skipping a fleet manifest; its node's attached copy is kept while fresh");
                             }
@@ -363,7 +368,8 @@ impl Node {
         };
         found.retain(|m| {
             let fresh = self.fresh(m, now);
-            if !fresh && st.warned.insert((m.node_id.clone(), format!("stale {}", m.published_at_ms))) {
+            let stale = format!("stale {}", m.published_at_ms);
+            if !fresh && st.warned.insert(m.node_id.clone(), stale.clone()).as_ref() != Some(&stale) {
                 tracing::warn!(
                     node = %m.node_id, age_s = (now - m.published_at_ms) / 1000,
                     "skipping a fleet catalog copy too old to read safely: files it names may be deleted (see coordinator.snapshot_grace)"
@@ -375,6 +381,17 @@ impl Node {
             fresh
         });
         found.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        let cap = self.cfg.fleet.max_nodes as usize;
+        if found.len() > cap {
+            // Nodes attached already keep their place, then the rest by id (security #76).
+            let attached = |m: &Manifest| st.attached.iter().any(|c| c.m.node_id == m.node_id);
+            found.sort_by_key(|m| !attached(m));
+            for m in found.drain(cap..) {
+                why.insert(m.node_id, "fleet.max_nodes is reached");
+            }
+            found.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+            left_out = true;
+        }
 
         let mut next: Vec<Attached> = vec![];
         // Copies attached by this refresh and the earliest sample time each makes visible.
@@ -393,7 +410,7 @@ impl Node {
             }
             let fresh_prev = prev.filter(|c| self.fresh(&c.m, now));
             let rkey = (manifest_key(&m.node_id), m.epoch, m.snapshot_id);
-            if st.rejected.contains(&rkey) {
+            if st.rejected.get(&rkey.0) == Some(&(rkey.1, rkey.2)) {
                 why.insert(m.node_id.clone(), "its catalog copy was rejected");
                 next.extend(fresh_prev);
                 continue;
@@ -420,7 +437,7 @@ impl Node {
                     st.retired.push((alias, path, Instant::now()));
                     if is_rejected(&e) {
                         why.insert(m.node_id.clone(), "its catalog copy was rejected");
-                        st.rejected.insert(rkey);
+                        st.rejected.insert(rkey.0, (rkey.1, rkey.2));
                         tracing::error!(node = %m.node_id, snapshot = m.snapshot_id, error = %format!("{e:#}"), "rejecting another node's catalog copy");
                     } else {
                         why.insert(m.node_id.clone(), "attaching its catalog copy failed");

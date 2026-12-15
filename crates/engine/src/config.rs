@@ -246,6 +246,10 @@ pub struct Fleet {
     /// A catalog copy of another node that unpacks to more than this is refused (copies come from
     /// shared storage and are not trusted).
     pub max_copy_bytes: ByteSize,
+    /// At most this many other nodes are attached; more are left out (and counted in
+    /// `fleet_errors`). Nodes already attached keep their place, then the rest by id. Bounds the
+    /// disk and the views a party that can write to shared storage can make this node use.
+    pub max_nodes: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -500,9 +504,17 @@ fn merge(base: &mut Value, over: Value) {
     }
 }
 
-/// `postgres:host=… password=…` or a postgres URL with user:password@.
-static PASSWORD: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"(password\s*=\s*)\S+|(://[^:/@]+:)[^@]+(@)").expect("static regex"));
+/// `postgres:host=… password=…` (the value bare or single-quoted, as libpq allows: `'a b\'c'`)
+/// or a postgres URL with user:password@.
+static PASSWORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)(password\s*=\s*)(?:'(?:[^'\\]|\\.)*'?|\S+)|(://[^:/@]+:)[^@]+(@)").expect("static regex")
+});
+
+/// `url` with its password replaced by `<redacted>`: for every message that names the catalog
+/// (security #75).
+pub fn redact_url(url: &str) -> String {
+    PASSWORD.replace_all(url, "${1}${2}<redacted>${3}").into_owned()
+}
 
 impl Config {
     /// Defaults ← `file` ← `TINY_EYE__*` environment; relative paths are relative to the file's folder.
@@ -664,7 +676,7 @@ impl Config {
                 *s = "<redacted>".into();
             }
         }
-        c.catalog.url = PASSWORD.replace_all(&c.catalog.url, "${1}${2}<redacted>${3}").into_owned();
+        c.catalog.url = redact_url(&c.catalog.url);
         for a in &mut c.auth.oauth.accounts {
             a.password_hash = "<redacted>".into();
         }
@@ -889,6 +901,20 @@ mod tests {
         let mut c = c;
         c.catalog.url = "postgres:host=db password = s3cret".into();
         assert!(!c.redacted_yaml().contains("s3cret"), "spaces around =");
+    }
+
+    /// Security #75: a quoted libpq value may hold spaces; error messages must not print it.
+    #[test]
+    fn catalog_passwords_are_redacted_everywhere() {
+        for url in [
+            "postgres:host=db password='two s3cret words' dbname=lake",
+            r"postgres:password='it\'s s3cret'",
+            "postgres://te:s3cret@db/lake",
+        ] {
+            let r = redact_url(url);
+            assert!(!r.contains("s3cret") && !r.contains("words") && r.contains("<redacted>"), "{url} -> {r}");
+        }
+        assert!(redact_url("postgres:host=db dbname=lake").ends_with("dbname=lake"), "nothing else changes");
     }
 
     #[test]

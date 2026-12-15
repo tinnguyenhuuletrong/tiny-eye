@@ -181,7 +181,12 @@ struct InterruptOnDrop(InterruptSlot);
 
 impl Drop for InterruptOnDrop {
     fn drop(&mut self) {
-        if let Some(h) = self.0.lock().ok().and_then(|mut h| h.take()) {
+        // Interrupt while the slot is locked: the lease must take the slot before it returns the
+        // connection, so it cannot hand it to the next query until the interrupt has landed (and
+        // its ROLLBACK absorbs it). Interrupting after unlocking could hit the next query (#79).
+        if let Ok(mut slot) = self.0.lock()
+            && let Some(h) = slot.take()
+        {
             h.interrupt();
         }
     }
@@ -255,7 +260,8 @@ impl Node {
         }
         let data_path = format!("{}/lake/", store.url_prefix);
         if let Err(e) = duck::attach_lake(&root, &cfg.catalog.url, &data_path) {
-            let explained = lock_conflict(&e, &cfg.catalog.url).or_else(|| prefix_changed(&e, &cfg.catalog.url, &data_path));
+            let catalog = crate::config::redact_url(&cfg.catalog.url);
+            let explained = lock_conflict(&e, &catalog).or_else(|| prefix_changed(&e, &catalog, &data_path));
             return Err(explained.unwrap_or(e));
         }
         // Downloaded catalog copies of other nodes are only valid for this process. Cleared once
@@ -1020,5 +1026,11 @@ mod tests {
             assert!(msg.contains(own), "{msg} should name {own}");
         }
         assert!(lock_conflict(&anyhow!("IO Error: permission denied"), "c").is_none());
+        let moved = anyhow!("DATA_PATH \"b\" does not match existing data path in the catalog \"a\"");
+        let msg = format!(
+            "{:#}",
+            prefix_changed(&moved, &crate::config::redact_url("postgres:host=db password=s3cret"), "b").expect("recognised")
+        );
+        assert!(!msg.contains("s3cret"), "{msg}");
     }
 }

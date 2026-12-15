@@ -79,7 +79,7 @@ pub fn attach_lake(conn: &Connection, catalog: &str, data_path: &str) -> Result<
     }
     let q = |v: &str| v.replace('\'', "''");
     conn.execute_batch(&format!("ATTACH IF NOT EXISTS 'ducklake:{}' AS lake (DATA_PATH '{}')", q(catalog), q(data_path)))
-        .with_context(|| format!("attaching DuckLake catalog {catalog}"))?;
+        .with_context(|| format!("attaching DuckLake catalog {}", crate::config::redact_url(catalog)))?;
     Ok(())
 }
 
