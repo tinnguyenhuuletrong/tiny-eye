@@ -27,6 +27,11 @@ impl Default for Lockout {
 /// Password checks running at once. Each Argon2 check takes ~19 MiB and a core for ~50 ms; a
 /// flood beyond this is told to retry instead of exhausting the node.
 const CHECKS_AT_ONCE: usize = 4;
+/// Most names whose attempts are remembered. Every name is treated alike (a real and a made-up
+/// name must not be told apart), and the password-check rate bounds how many can be recent.
+const MAX_TRACKED: usize = 100_000;
+/// How long a sign-in waits for a password-check slot before it is told the server is busy.
+const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One person who may sign in.
 #[derive(Debug, Clone)]
@@ -59,8 +64,7 @@ fn verify(password: &str, hash: &str) -> bool {
 pub struct Accounts {
     accounts: Arc<Vec<Account>>,
     dummy: Arc<String>,
-    /// name → (attempts not yet succeeded, locked until, unix s)
-    failures: Arc<Mutex<HashMap<String, (u32, u64)>>>,
+    failures: Arc<Mutex<HashMap<String, Tries>>>,
     checks: Arc<tokio::sync::Semaphore>,
     lockout: Lockout,
 }
@@ -98,30 +102,51 @@ impl Accounts {
     }
 
     /// Counts an attempt *before* the password is checked, so parallel guesses cannot all pass
-    /// the lock; `false` when the name is locked. A success clears the count ([`Self::succeeded`]).
-    fn attempt(&self, name: &str, now: u64) -> bool {
+    /// the lock. A success clears the count ([`Self::succeeded`]).
+    fn attempt(&self, name: &str, now: u64) -> Attempt {
         let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        // Bound the table: names are attacker-chosen.
-        if f.len() > 10_000 {
-            f.retain(|_, (n, until)| *n >= self.lockout.failures && *until > now);
+        // Bound the table: names are attacker-chosen. Only entries that no longer matter go: not
+        // locked and not tried within the lock duration. The old bound dropped every unlocked
+        // entry, so locked made-up names reset a real account's count on each attempt (#72).
+        // Real and made-up names are treated alike, so the answers cannot tell them apart.
+        let window = self.lockout.duration.as_secs();
+        if f.len() >= MAX_TRACKED {
+            f.retain(|_, (_, until, last)| *until > now || *last + window > now);
         }
-        let e = f.entry(name.to_string()).or_insert((0, 0));
+        if f.len() >= MAX_TRACKED && !f.contains_key(name) {
+            return Attempt::Full;
+        }
+        let e = f.entry(name.to_string()).or_insert((0, 0, now));
+        e.2 = now;
         if e.0 >= self.lockout.failures {
             if e.1 > now {
-                return false;
+                return Attempt::Locked;
             }
-            *e = (0, 0); // the lock ran out: count again
+            *e = (0, 0, now); // the lock ran out: count again
         }
         e.0 += 1;
         if e.0 >= self.lockout.failures {
-            e.1 = now + self.lockout.duration.as_secs();
+            e.1 = now + window;
         }
-        true
+        Attempt::Allowed
     }
 
     fn succeeded(&self, name: &str) {
         self.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
     }
+}
+
+/// Per name: (attempts not yet succeeded, locked until, last attempt), unix s.
+type Tries = (u32, u64, u64);
+
+/// What [`Accounts::attempt`] allows.
+#[derive(Debug, PartialEq)]
+enum Attempt {
+    Allowed,
+    /// Too many failures in a row for this name.
+    Locked,
+    /// Too many names were tried recently to remember one more: the same answer as busy.
+    Full,
 }
 
 impl IdentityProvider for Accounts {
@@ -135,10 +160,16 @@ impl IdentityProvider for Accounts {
     async fn finish(&self, input: &HashMap<String, String>) -> Result<Principal, Refused> {
         let name = input.get("username").map(|s| s.trim().to_string()).unwrap_or_default();
         let password = input.get("password").cloned().unwrap_or_default();
-        let Ok(_permit) = self.checks.clone().try_acquire_owned() else {
+        // Waiters are served in arrival order, so a flood of sign-ins delays a real one instead
+        // of always taking the slots before it (security #72).
+        let Ok(Ok(_permit)) = tokio::time::timeout(CHECK_WAIT, self.checks.clone().acquire_owned()).await else {
             return Err(Refused::Busy("The server is busy. Try again in a moment.".into()));
         };
-        if !self.attempt(&name, crate::now_s()) {
+        let attempt = self.attempt(&name, crate::now_s());
+        if attempt == Attempt::Full {
+            return Err(Refused::Busy("The server is busy. Try again in a moment.".into()));
+        }
+        if attempt == Attempt::Locked {
             let minutes = self.lockout.duration.as_secs().div_ceil(60).max(1);
             return Err(Refused::Denied(format!(
                 "Too many failed attempts for this account. Try again in {minutes} minute{}.",
@@ -201,6 +232,39 @@ mod tests {
         );
     }
 
+    /// Security #72: once the table held more than 10,000 names, every attempt dropped the
+    /// half-way count of a real account, so a full table of locked fillers turned the lock off.
+    #[test]
+    fn a_full_table_never_forgets_a_real_account() {
+        let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
+        let now = crate::now_s();
+        for i in 0..10_001 {
+            for _ in 0..MAX_FAILURES {
+                acc.attempt(&format!("filler{i}"), now);
+            }
+        }
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(acc.attempt("me", now), Attempt::Allowed, "attempts before the lock are allowed");
+        }
+        assert_eq!(acc.attempt("me", now), Attempt::Locked, "the real account is locked after {MAX_FAILURES} failures");
+    }
+
+    /// A table full of recent names answers the same for a real and a made-up name (no way to
+    /// tell them apart), and makes room once those names are no longer recent.
+    #[test]
+    fn a_full_table_treats_every_name_alike() {
+        let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
+        let now = 1_000_000;
+        for i in 0..MAX_TRACKED {
+            acc.attempt(&format!("filler{i}"), now);
+        }
+        assert_eq!(acc.attempt("me", now), Attempt::Full);
+        assert_eq!(acc.attempt("nobody", now), Attempt::Full);
+        let later = now + LOCK_S;
+        assert_eq!(acc.attempt("me", later), Attempt::Allowed, "old unlocked names are dropped");
+        assert_eq!(acc.attempt("nobody", later), Attempt::Allowed);
+    }
+
     #[tokio::test]
     async fn the_lockout_is_configurable() {
         let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }])
@@ -259,16 +323,33 @@ mod concurrency {
             }
         }
         assert!(wrong <= MAX_FAILURES as usize, "{wrong} passwords were checked; at most {MAX_FAILURES} may be");
-        assert!(busy > 0, "at most {CHECKS_AT_ONCE} Argon2 checks run at once; the rest are turned away");
+        assert!(busy <= 40, "busy only after waiting {CHECK_WAIT:?} for a slot");
+    }
+
+    /// Security #72: with every slot taken, a sign-in waits its turn instead of being refused at
+    /// once, so four flooding requests cannot keep everyone else out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sign_ins_wait_for_a_free_check() {
+        let acc = Accounts::new(vec![Account { name: "me".into(), password_hash: hash_password("pw").unwrap(), scopes: vec![] }]).unwrap();
+        let held = acc.checks.clone().acquire_many_owned(CHECKS_AT_ONCE as u32).await.unwrap();
+        let input = HashMap::from([("username".to_string(), "me".to_string()), ("password".to_string(), "pw".to_string())]);
+        let waiting = tokio::spawn({
+            let acc = acc.clone();
+            async move { acc.finish(&input).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "waits for a slot instead of answering busy");
+        drop(held);
+        assert!(waiting.await.unwrap().is_ok(), "signs in once a slot is free");
     }
 
     #[test]
     fn an_attempt_counts_before_its_password_is_checked() {
         let acc = Accounts::new(vec![]).unwrap();
         for _ in 0..MAX_FAILURES {
-            assert!(acc.attempt("me", 1000), "attempts in flight, none finished");
+            assert_eq!(acc.attempt("me", 1000), Attempt::Allowed, "attempts in flight, none finished");
         }
-        assert!(!acc.attempt("me", 1000), "the next is refused before any check finished");
-        assert!(acc.attempt("me", 1000 + LOCK_S + 1), "until the lock runs out");
+        assert_eq!(acc.attempt("me", 1000), Attempt::Locked, "the next is refused before any check finished");
+        assert_eq!(acc.attempt("me", 1000 + LOCK_S + 1), Attempt::Allowed, "until the lock runs out");
     }
 }
