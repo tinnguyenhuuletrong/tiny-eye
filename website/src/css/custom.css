@@ -1,7 +1,4 @@
-/*
- * tiny-eye docs theme: Geist type, a neutral grey scale and one accent colour (teal).
- * Fonts are self-hosted from npm (no font CDN). Infima variables: https://infima.dev
- */
+/* Fonts come from npm, not a font CDN. Infima variables: https://infima.dev */
 
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
@@ -86,7 +83,6 @@
   --docusaurus-highlighted-code-line-bg: rgba(45, 212, 191, 0.12);
 }
 
-/* Headings: tight tracking; H1 tightest. */
 h1 {
   letter-spacing: -0.03em;
 }
@@ -135,7 +131,6 @@ h3 {
   box-shadow: var(--te-shadow);
 }
 
-/* Code blocks: comfortable size, hairline border. */
 .theme-code-block {
   font-size: 0.875rem;
   border: 1px solid var(--te-border);
@@ -146,7 +141,6 @@ code {
   border: none;
 }
 
-/* Tables: full width, readable. */
 .markdown table {
   display: table;
   width: 100%;
@@ -171,7 +165,6 @@ code {
   box-shadow: none;
 }
 
-/* Mermaid diagrams: centered. */
 .docusaurus-mermaid-container {
   display: flex;
   justify-content: center;

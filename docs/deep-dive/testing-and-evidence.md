@@ -18,7 +18,7 @@ tiny-eye's rule is "proven, not claimed": each behaviour has a test that can fai
 | End to end | `crates/server/tests/e2e.rs` | `make e2e` (also in `make test`) | The whole binary equals Prometheus on remote-written data spread over every storage state |
 | OpenAPI drift | `crates/server/tests/openapi.rs` | `make test` | The TQS JSON Schema and the Rust validator agree |
 | Schema golden | `crates/server/tests/schemas.rs` | `make test` | Generated grammars are current; config and dashboard files match their schemas |
-| Comment rules | `crates/server/tests/comments.rs` | `make test` | Code explains itself: short comment blocks, no issue numbers or dead code, a comment budget per crate that only goes down |
+| Comment rules | `crates/server/tests/comments.rs` | `make test` | Rust and web code explain themselves: short comment blocks, no issue numbers or dead code, a comment budget per area that only goes down |
 | Dashboards round trip | `crates/server/tests/dashboards.rs` | `make test` | UI edits round-trip through the API and the YAML file |
 | Benchmark | `crates/server/src/bin/bench.rs` | `make bench`, `make bench-s3` | Ingest, write path, query and trace-lookup numbers for one machine |
 | Fleet proof of concept | `crates/server/src/bin/fleet.rs` | `make fleet-poc` (MinIO) | Publish, refresh and query cost of nodes reading each other's catalog copies, against one node holding everything |

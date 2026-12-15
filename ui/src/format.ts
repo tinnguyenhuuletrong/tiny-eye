@@ -1,4 +1,3 @@
-// Number and time formatting shared by charts, stats and tables.
 
 export function fmtVal(v: number | null | undefined, unit?: string): string {
   if (v == null || !Number.isFinite(v)) return "–";

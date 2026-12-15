@@ -151,7 +151,6 @@
   vertical-align: middle;
 }
 
-/* Feature rows, alternating sides. */
 .feature {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
@@ -214,7 +213,6 @@
   color: #fff;
 }
 
-/* Closing call to action. */
 .cta {
   display: grid;
   gap: 1.25rem;

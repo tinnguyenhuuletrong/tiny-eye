@@ -1,5 +1,4 @@
-// Typed client for the tiny-eye HTTP API. Every type comes from api.gen.ts, which is generated
-// from api/openapi.yaml on each build — the UI cannot drift from the contract.
+// Every type comes from api.gen.ts, generated from api/openapi.yaml on each build.
 import type { components } from "./api.gen";
 
 type S = components["schemas"];

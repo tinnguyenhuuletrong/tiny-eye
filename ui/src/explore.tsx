@@ -1,5 +1,4 @@
-// Explore: build a query with pills (Builder) or edit the TQS document (TQS). Both edit the same
-// query; the engine validates the document (POST /api/v1/validate) and runs it.
+// The Builder and the TQS editor change the same query; the engine validates and runs it.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, ApiError, type Catalog, type DashboardSummary, type Panel, type Problem, type Tqs } from "./api";
 import { TimeChart, seriesColor, type Line } from "./charts";

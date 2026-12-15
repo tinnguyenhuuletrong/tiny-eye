@@ -1,4 +1,3 @@
-// Small shared pieces: async loading, toasts, drawer, segmented control, popover pill, problems.
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { ApiError, type Problem } from "./api";

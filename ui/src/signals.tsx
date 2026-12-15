@@ -1,4 +1,4 @@
-// Traces and Logs pages: filters that build TQS documents, rendered by the same PanelView as dashboards.
+// Traces and Logs: filters build TQS documents, drawn by the same PanelView as dashboards.
 import { useMemo, useState } from "preact/hooks";
 import type { Catalog, Panel, Tqs } from "./api";
 import { PanelView } from "./panels";

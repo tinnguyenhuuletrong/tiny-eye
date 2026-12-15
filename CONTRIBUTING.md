@@ -72,14 +72,15 @@ site, needs Node.js, fails on broken links).
    a comment only for *why*, when the code cannot say it: a rule from outside, a trap, a
    trade-off. Before you write one, try a better name or a smaller function. No history, no
    issue numbers (they go in the commit message), no commented-out code (git keeps it).
+   It holds for the Rust crates and the web code alike (`ui/src`, `examples`, `website/src`).
    `crates/server/tests/comments.rs` checks this in `make test`:
 
    | Rule | Limit |
    | --- | --- |
-   | Comment lines in a row (`//` or `///`) | 3 (`//!` module docs: 6) |
+   | Comment lines in a row (`//`, `///`, `/* */`, `/** */`) | 3 (`//!` module docs: 6) |
    | Characters in one comment line | 100 |
    | Issue numbers (`#74`) and commented-out code | none |
-   | Comment lines per crate | a budget that only goes down; lower it when you remove comments |
+   | Comment lines per crate and per web area | a budget that only goes down; lower it when you remove comments |
 6. **Simple English.** Comments, docs, error messages and commit messages use short sentences
    and common words, so a reader who is not a native speaker understands them at once.
 

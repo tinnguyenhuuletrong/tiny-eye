@@ -1,5 +1,4 @@
-/* The MCP App view inside a chat: no page chrome, the host's width, system fonts (nothing to
-   download). Imported after styles.css, so these win. */
+/* Inside a chat: no page chrome, system fonts (nothing to download). Loaded after styles.css. */
 :root { --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 html, body { background: transparent; margin: 0; }
 .app-view { padding: 4px 2px 8px; }

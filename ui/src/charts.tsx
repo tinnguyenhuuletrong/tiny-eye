@@ -1,4 +1,3 @@
-// Time-series charts (uPlot on canvas) with a crosshair synced across a page, and sparklines.
 import { useEffect, useRef, useState } from "preact/hooks";
 import uPlot from "uplot";
 import { fmtDateTime, fmtTime, fmtVal } from "./format";

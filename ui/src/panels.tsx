@@ -1,4 +1,3 @@
-// One component that runs any panel's TQS query and draws it the way its `ui` says.
 import { useMemo, useState } from "preact/hooks";
 import { api, type Panel, type QueryResponse, type Tqs } from "./api";
 import { Sparkline, TimeChart, type Line } from "./charts";

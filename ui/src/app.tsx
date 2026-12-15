@@ -1,4 +1,3 @@
-// App shell: navigation rail, shared time range and refresh, hash routes, token prompt.
 import { useEffect, useState } from "preact/hooks";
 import { api, authRequired, setToken } from "./api";
 import { DashboardPage } from "./board";

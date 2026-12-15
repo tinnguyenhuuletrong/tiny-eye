@@ -1,12 +1,6 @@
-// The MCP App view: how tiny-eye's tool results look inside Claude, ChatGPT and other hosts
-// that support MCP Apps (https://github.com/modelcontextprotocol/ext-apps). The host loads this
-// one page in a sandboxed iframe for the tools that declare it (`x-mcp-app` in openapi.yaml) and
-// sends it the tool's result. It draws with the web UI's own panels and dashboard grid.
-//
-// The page has no network access of its own: when it needs more data (a dashboard's panels, a
-// trace from a log line) it asks the host to call a tiny-eye tool for it (`tools/call`), if the
-// host allows that. The protocol is JSON-RPC 2.0 over postMessage; this file speaks the small
-// part of it the view needs (the official SDK pulls in far more than this page uses).
+// What hosts like Claude show for a tiny-eye tool result (MCP Apps: JSON-RPC 2.0 over postMessage).
+// The page has no network: for more data it asks the host to call a tool. It speaks only the small
+// part of the protocol it needs; the official SDK is much bigger.
 import "uplot/dist/uPlot.min.css";
 import "./styles.css";
 import "./mcp-app.css";
@@ -26,7 +20,6 @@ type Json = Record<string, unknown>;
 interface ToolResult { content?: { type: string; text?: string }[]; isError?: boolean; _meta?: Json }
 interface HostContext { theme?: "light" | "dark"; toolInfo?: { tool?: { name?: string } } }
 
-// ---- the host bridge -------------------------------------------------------------------------
 
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 const handlers = new Map<string, (params: Json) => void>();
@@ -58,7 +51,6 @@ window.addEventListener("message", e => {
   if (!m || m.jsonrpc !== "2.0") return;
   const id = m.id as number | undefined;
   if (typeof m.method !== "string") {
-    // A response to one of our requests.
     const p = id !== undefined ? pending.get(id) : undefined;
     if (!p) return;
     pending.delete(id!);
@@ -139,11 +131,8 @@ function viewData(r: ToolResult): Json | undefined {
   return r._meta?.["tiny-eye/data"] as Json | undefined;
 }
 
-/**
- * The TQS document behind a result, which says how to draw it: from the result's `_meta`, else
- * the tool's arguments when they are one (run_tqs), else guessed from the rows' columns (a
- * shortcut's arguments are not a query).
- */
+/** How to draw a result: the TQS document in its `_meta`, else the tool's arguments (run_tqs),
+ *  else one guessed from the columns (a shortcut's arguments are not a query). */
 function queryOf(result: ToolResult, input: Json | null, d: QueryResponse): Tqs {
   const meta = result._meta?.["tiny-eye/query"] as Tqs | undefined;
   if (meta?.kind) return meta;
@@ -157,7 +146,6 @@ function queryOf(result: ToolResult, input: Json | null, d: QueryResponse): Tqs 
   return { tqs: "3", id: kind === "trace" ? "waterfall" : "result", kind } as unknown as Tqs;
 }
 
-// ---- the views -------------------------------------------------------------------------------
 
 function DashboardView({ dash, live }: { dash: Dashboard; live: boolean }) {
   const [range, setRange] = useState<Range>("1h");

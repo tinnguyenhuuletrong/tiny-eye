@@ -1,5 +1,4 @@
-// A dashboard: its YAML file is the source of truth. The page displays it, lets you edit layout
-// and add panels, and saves the whole new state with PUT /api/v1/dashboards/{id}.
+// The dashboard's YAML file is the source of truth: saving sends the whole new state.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, ApiError, type Catalog, type Dashboard, type Panel, type Problem } from "./api";
 import { PanelView } from "./panels";

@@ -5,14 +5,14 @@ import Layout from "@theme/Layout";
 import { type ReactNode, useState } from "react";
 import styles from "./index.module.css";
 
-// Every claim on this page is backed by the docs it links to; numbers come from docs/deep-dive/evidence.
+// Every claim links to the docs that back it; numbers come from docs/deep-dive/evidence.
 const QUICKSTART = "/docs/getting-started/quickstart";
 const MCP_GUIDE = "/docs/examples/ai-agents-mcp";
 const MCP_ADD = "claude mcp add --transport http tiny-eye http://127.0.0.1:7070/mcp";
 const INSTALL = "curl -fsSL https://raw.githubusercontent.com/tinnguyenhuuletrong/tiny-eye/main/install.sh | sh";
 
 const WHY = "/docs/getting-started/why-tiny-eye";
-// "What makes it different": built items only, plus planned ones labelled as such (see the docs page).
+// Only built features, plus planned ones marked as planned.
 const DIFFERENT: { title: string; text: string; anchor: string; planned?: boolean }[] = [
   {
     title: "Charts in Claude and ChatGPT",

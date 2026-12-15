@@ -1,5 +1,4 @@
-/* tiny-eye UI styles (from doc/ui-prototype). Tokens first; both themes. */
-/* Layout: left rail navigation + sticky toolbar + 12-column panel grid; one quiet ink accent, color reserved for data and state. */
+/* One quiet ink accent: color is kept for data and state. Tokens first, for both themes. */
 :root {
   --bg: #f5f6f8;
   --surface: #ffffff;
@@ -286,7 +285,6 @@ pre.code { margin: 0; background: var(--surface-2); border: 1px solid var(--line
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
-/* ---- app additions (real UI) ---- */
 .dash-list a { display: block; padding: 6px 10px; border-radius: 6px; color: var(--ink-2); text-decoration: none; }
 .dash-list a:hover { background: var(--surface-2); }
 .dash-list a.on { color: var(--ink); font-weight: 600; }

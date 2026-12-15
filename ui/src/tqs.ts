@@ -1,5 +1,4 @@
-// TQS helpers: the dashboard's context applied to a stored panel query, display inference, and the
-// Explore builder's state <-> document mapping. The engine stays the validator of record.
+// The engine is the real validator; these helpers only shape documents for the UI.
 import type { Catalog, CatalogMetric, Panel, PanelUi, QueryResponse, Tqs } from "./api";
 
 export const RANGES = ["15m", "1h", "6h", "24h", "7d"] as const;
@@ -7,9 +6,8 @@ export type Range = (typeof RANGES)[number];
 
 type Doc = Tqs & Record<string, unknown>;
 
-/** What a panel runs: its stored query with dashboard vars (defaults) and the picked range.
- *  A stat over metric queries runs as a time series: the same latest value, plus a sparkline.
- *  (Spans/logs stats keep `table`: there the value is a total over the range.) */
+/** A metric stat runs as a time series: the same latest value, plus a sparkline.
+ *  A spans/logs stat stays a `table`: there the value is a total over the range. */
 export function effectiveQuery(q: Tqs, vars: Record<string, string>, range: Range, display?: string): Tqs {
   const d = structuredClone(q) as Doc;
   const v = { ...vars, ...((d.vars as Record<string, string>) ?? {}) };
@@ -35,7 +33,6 @@ export function sizeOf(p: Panel): { w: number; h: number } {
   return { w: p.ui?.w ?? (stat ? 3 : 6), h: p.ui?.h ?? (stat ? 2 : 4) };
 }
 
-// ---------------------------------------------------------------- Explore builder
 export type MetricType = "counter" | "gauge" | "histogram";
 export interface PickMetric { name: string; type: MetricType; labels: string[]; values: Record<string, string[]>; series: number }
 export interface Filter { label: string; op: "=" | "!=" | "=~" | "!~"; value: string }
@@ -74,7 +71,6 @@ export function docFor(b: Builder, m: PickMetric | undefined, range: Range, kind
   return { tqs: "3", id: "explore", kind, time: { from: `-${range}` }, queries: [query] } as unknown as Tqs;
 }
 
-/** The builder state for a document, or why the builder cannot show it. */
 export function builderFor(doc: Doc, metrics: PickMetric[]): { state?: Builder; reason?: string } {
   const qs = (doc.queries as Record<string, any>[] | undefined) ?? [];
   if (!["timeseries", "table"].includes(String(doc.kind))) return { reason: `${doc.kind} documents belong to the Traces and Logs pages` };
