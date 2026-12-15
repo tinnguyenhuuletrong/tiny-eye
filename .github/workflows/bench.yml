@@ -57,11 +57,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
-        with: { name: bench-reports, path: docs/deep-dive/evidence/ }
+        with: { name: bench-reports, path: ${{ runner.temp }}/reports }
       - name: Open and merge a pull request with the reports
         env:
           GH_TOKEN: ${{ github.token }}
+          REPORTS: ${{ runner.temp }}/reports
         run: |
+          # Only the three known reports, as plain files: the artifact was written by build code,
+          # so nothing else in it (another page, a script) reaches main or the site (security #71).
+          for f in bench-local.md bench-s3.md fleet-poc.md; do
+            if [ -f "$REPORTS/$f" ] && [ ! -L "$REPORTS/$f" ]; then cp "$REPORTS/$f" "docs/deep-dive/evidence/$f"; fi
+          done
           if [ -z "$(git status --porcelain -- docs/deep-dive/evidence)" ]; then echo "reports unchanged"; exit 0; fi
           # One branch for every run: a failed merge leaves one open PR that the next run updates.
           branch="bench/reports"
@@ -69,14 +75,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git add docs/deep-dive/evidence
+          git add -- docs/deep-dive/evidence/bench-local.md docs/deep-dive/evidence/bench-s3.md docs/deep-dive/evidence/fleet-poc.md
           git commit -m "Benchmark reports for ${GITHUB_SHA::10} (run ${GITHUB_RUN_ID})"
           git push --force origin "$branch"
           head=$(git rev-parse HEAD)
-          # Only this repository's own branch, at the commit just pushed: never a fork's PR that
-          # happens to use the same branch name (security #71).
-          url=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json url,headRepositoryOwner,headRefOid \
-            --jq ".[] | select(.headRepositoryOwner.login == \"${GITHUB_REPOSITORY_OWNER}\" and .headRefOid == \"$head\") | .url" | head -n1)
+          # Only this repository's own branch, never a fork's PR that happens to use the same
+          # branch name; --match-head-commit below merges only the commit just pushed (#71).
+          url=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json url,headRepositoryOwner \
+            --jq ".[] | select(.headRepositoryOwner.login == \"${GITHUB_REPOSITORY_OWNER}\") | .url" | head -n1)
           [ -n "$url" ] || url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "Benchmark reports for ${GITHUB_SHA::10}" \
             --body "Reports from \`make bench-all\` on a GitHub-hosted \`ubuntu-24.04\` runner, commit ${GITHUB_SHA}. Run: ${run_url}. Opened and merged by .github/workflows/bench.yml.")
