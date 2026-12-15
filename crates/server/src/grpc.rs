@@ -29,6 +29,10 @@ use tonic::{Status, async_trait};
 #[derive(Clone)]
 struct Otlp(AppState);
 
+fn internal(e: anyhow::Error) -> Status {
+    Status::internal(format!("{e:#}"))
+}
+
 impl Otlp {
     async fn admit(&self, rows: Rows) -> Result<(), Status> {
         match self.0.node.ingest(rows).await {
@@ -45,8 +49,9 @@ impl MetricsService for Otlp {
         &self,
         req: tonic::Request<ExportMetricsServiceRequest>,
     ) -> Result<tonic::Response<ExportMetricsServiceResponse>, Status> {
-        let cfg = &self.0.node.cfg.node;
-        let (rows, skipped) = receivers::metrics_rows(req.get_ref(), &cfg.tenant, &cfg.region);
+        let (t, r) = (self.0.node.cfg.node.tenant.clone(), self.0.node.cfg.node.region.clone());
+        let req = req.into_inner();
+        let (rows, skipped) = receivers::bounded(move || receivers::metrics_rows(&req, &t, &r)).await.map_err(internal)?;
         self.admit(rows).await?;
         let partial_success = (skipped > 0).then(|| ExportMetricsPartialSuccess {
             rejected_data_points: skipped as i64,
@@ -59,7 +64,8 @@ impl MetricsService for Otlp {
 #[async_trait]
 impl TraceService for Otlp {
     async fn export(&self, req: tonic::Request<ExportTraceServiceRequest>) -> Result<tonic::Response<ExportTraceServiceResponse>, Status> {
-        self.admit(receivers::traces_rows(req.get_ref())).await?;
+        let req = req.into_inner();
+        self.admit(receivers::bounded(move || receivers::traces_rows(&req)).await.map_err(internal)?).await?;
         Ok(tonic::Response::new(ExportTraceServiceResponse { partial_success: None }))
     }
 }
@@ -67,7 +73,8 @@ impl TraceService for Otlp {
 #[async_trait]
 impl LogsService for Otlp {
     async fn export(&self, req: tonic::Request<ExportLogsServiceRequest>) -> Result<tonic::Response<ExportLogsServiceResponse>, Status> {
-        self.admit(receivers::logs_rows(req.get_ref())).await?;
+        let req = req.into_inner();
+        self.admit(receivers::bounded(move || receivers::logs_rows(&req)).await.map_err(internal)?).await?;
         Ok(tonic::Response::new(ExportLogsServiceResponse { partial_success: None }))
     }
 }

@@ -24,7 +24,8 @@ server:
   # and logs a warning; a port you set must be free.
   otlp_grpc_listen: ":4317"
   # The URL clients reach this node at when it differs from http://<listen>, e.g. behind a TLS
-  # proxy: https://tiny-eye.example.com (no trailing path). Browser pages from it may call /mcp.
+  # proxy: https://tiny-eye.example.com (no trailing path). Browser pages from it may call the API,
+  # and with auth off it is the one DNS name besides localhost a request may use as its Host.
   public_url: ""
 
 storage:

@@ -176,6 +176,18 @@ impl Drop for Lease {
     }
 }
 
+/// Arena bytes reserved by one ingest, given back on drop unless the batch took them over.
+struct Reserved<'a> {
+    hot: &'a std::sync::atomic::AtomicU64,
+    bytes: u64,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        self.hot.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 /// See [`Node::with_conn`].
 struct InterruptOnDrop(InterruptSlot);
 
@@ -429,37 +441,47 @@ impl Node {
         }
         let bytes: u64 = batches.iter().map(|(_, b)| b.get_array_memory_size() as u64).sum();
         let nrows: u64 = batches.iter().map(|(_, b)| b.num_rows() as u64).sum();
-        if self.hot_bytes.load(Ordering::Relaxed) + bytes > self.cfg.ingest.arena_limit.0 {
+        // Reserve the bytes in the same step as the check, so requests in flight together cannot
+        // all pass one stale reading (security #74). Until the rows are counted in the open batch,
+        // the reservation is given back on any way out: an error, or a cancelled request (a client
+        // that disconnects, a gRPC deadline) dropping this future.
+        let mut reserved = Reserved { hot: &self.hot_bytes, bytes };
+        if self.hot_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes > self.cfg.ingest.arena_limit.0 {
             self.metrics.rejected_overload.fetch_add(nrows, Ordering::Relaxed);
             return Err(IngestError::Overloaded);
         }
-        if let Some(w) = &self.wal {
-            let mut frames = Vec::with_capacity(bytes as usize / 2);
-            for (t, b) in &batches {
-                wal::encode(*t, b, &mut frames).map_err(IngestError::Internal)?;
-            }
-            w.append(seq, frames).await.map_err(IngestError::Internal)?;
-        }
-        let writer = self.writer.clone();
         let counts: Vec<(Table, u64)> = batches.iter().map(|(t, b)| (*t, b.num_rows() as u64)).collect();
         let new_series: Vec<u64> = rows.series.iter().map(|s| s.series_id).collect();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let conn = writer.lock().map_err(|_| anyhow!("writer lock poisoned"))?;
-            for (t, b) in batches {
-                conn.appender_to_catalog_and_db(&format!("hot_{}", t.name()), "memory", "main")?.append_record_batch(with_seq(&b, seq)?)?;
+        let stored = async {
+            if let Some(w) = &self.wal {
+                let mut frames = Vec::with_capacity(bytes as usize / 2);
+                for (t, b) in &batches {
+                    wal::encode(*t, b, &mut frames).map_err(IngestError::Internal)?;
+                }
+                w.append(seq, frames).await.map_err(IngestError::Internal)?;
             }
-            Ok(())
-        })
-        .await
-        .map_err(|e| IngestError::Internal(e.into()))?
-        .map_err(IngestError::Internal)?;
+            let writer = self.writer.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let conn = writer.lock().map_err(|_| anyhow!("writer lock poisoned"))?;
+                for (t, b) in batches {
+                    conn.appender_to_catalog_and_db(&format!("hot_{}", t.name()), "memory", "main")?
+                        .append_record_batch(with_seq(&b, seq)?)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| IngestError::Internal(e.into()))?
+            .map_err(IngestError::Internal)
+        }
+        .await;
+        stored?;
         {
             let mut open = self.open.lock().map_err(|_| IngestError::Internal(anyhow!("open lock poisoned")))?;
             open.bytes += bytes;
+            reserved.bytes = 0; // counted in the open batch now: a flush frees it
             open.rows += nrows;
             open.series_seen.extend(new_series);
         }
-        self.hot_bytes.fetch_add(bytes, Ordering::Relaxed);
         for (t, n) in counts {
             self.metrics.ingested(t, n);
         }

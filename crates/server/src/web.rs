@@ -12,8 +12,16 @@ pub fn is_ui_path(path: &str) -> bool {
     !["/api/", "/v1/", "/loki/", "/.well-known/", "/oauth/"].iter().any(|p| path.starts_with(p))
 }
 
+/// The UI is never shown inside another site's frame (clickjacking, security #69).
 pub async fn serve(uri: Uri) -> Response {
-    let path = uri.path();
+    let mut r = asset(uri.path());
+    let h = r.headers_mut();
+    h.insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
+    h.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("frame-ancestors 'none'"));
+    r
+}
+
+fn asset(path: &str) -> Response {
     if !is_ui_path(path) {
         return (StatusCode::NOT_FOUND, "no such API route; see GET /openapi.yaml\n").into_response();
     }

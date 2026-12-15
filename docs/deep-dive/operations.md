@@ -241,6 +241,8 @@ changes between versions is in the [changelog](https://github.com/tinnguyenhuule
 | Start logs `no extensions at ... (the default, next to the binary)`, then fails with `INSTALL icu` | No extensions next to the binary and no network | Use a release tarball (it ships them), or set `duckdb.extension_dir` to a copy of `.tools/duckdb_ext` |
 | Start fails with `duckdb.extension_dir "..." does not exist` | The configured path is wrong, or relative to another working directory | Fix the path (an absolute path, or `{exe_dir}/...`), or set it to `""` to install from the network |
 | Start fails with `auth token env X is not set` | A `token_env` variable is missing | Export it (for example via `EnvironmentFile`) |
+| Start fails with `auth token env X holds fewer than 16 characters` | The variable is empty (`X=`, or an undefined `${X}` in a compose file) or too short | Set it to a random value, for example `openssl rand -hex 32` |
+| `403` with `only localhost, an IP address or server.public_url may be used as the Host` | Auth is off and the node was reached by another DNS name | Set `server.public_url` to that name, or turn auth on |
 | Start fails with `unknown key` or `invalid configuration` | Typo in the config file or a `TINY_EYE__` variable | Fix the key; check with `tiny-eye config` |
 | Start fails with `<file> does not validate` | A dashboard YAML is invalid | Fix the listed problems; validate with the dashboard schema in your editor |
 | Start fails with `binding 127.0.0.1:7070` | Port in use | Change `server.listen` |

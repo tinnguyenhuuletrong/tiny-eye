@@ -141,7 +141,7 @@ Nodes that share `storage.url` find each other there and answer queries over all
 | Key | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
 | `auth.tokens` | list | `[]` | Bearer tokens and their scopes. With no tokens and no `auth.oauth.accounts`, auth is disabled (local development). |
-| `auth.tokens[].token_env` | string | none | Name of the env var holding the token; tokens never live in the file. The start fails if the variable is not set. |
+| `auth.tokens[].token_env` | string | none | Name of the env var holding the token; tokens never live in the file. The start fails if the variable is not set or holds fewer than 16 characters. |
 | `auth.tokens[].scopes` | list of `ingest`, `query`, `admin` | none | Scopes granted; `admin` grants all. |
 | `auth.oauth.accounts` | list | `[]` | People who may sign in from an MCP connector (Claude, ChatGPT). Non-empty turns OAuth on and needs `server.public_url`. |
 | `auth.oauth.accounts[].name` | string | none | Account name typed on the sign-in page. |
