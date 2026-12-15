@@ -10,6 +10,11 @@ on:
     paths-ignore: ["docs/deep-dive/evidence/**"]
   workflow_dispatch:
 
+# Read only: nothing here writes to the repository, so code run by the build (dependencies,
+# downloaded tools) gets no token that can (security #71).
+permissions:
+  contents: read
+
 # A new push to a pull request cancels its run still in progress; runs on main always finish.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -20,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with: { persist-credentials: false }
       - run: rustup toolchain install # the exact version and components in rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
         with:
@@ -30,7 +36,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .tools # pinned Prometheus + DuckDB extensions; versions live in the Makefile
-          key: tools-${{ runner.os }}-${{ hashFiles('Makefile') }}
+          key: tools-${{ runner.os }}-${{ hashFiles('Makefile', 'tools.sha256') }}
       - uses: actions/setup-node@v7
         with: { node-version-file: .nvmrc, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: oven-sh/setup-bun@v2
@@ -50,6 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with: { persist-credentials: false }
       - uses: actions/setup-node@v7
         with: { node-version-file: .nvmrc, cache: npm, cache-dependency-path: website/package-lock.json }
       - run: make docs

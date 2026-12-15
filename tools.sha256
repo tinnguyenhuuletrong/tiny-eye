@@ -1,0 +1,18 @@
+# sha256 of every tool `make tools` downloads into .tools/ (security #71): a download that does
+# not match is refused. Bump DUCKDB_VER or PROM_VER in the Makefile -> add the new lines here
+# (Prometheus: its release's sha256sums.txt; extensions: sha256 of the unpacked .duckdb_extension).
+b66f800b84197768a9cc4d65c293d824c94f37f04b3d640c970d2e79aad8f7b0  duckdb_ext/v2.0.1/linux_amd64/httpfs.duckdb_extension
+8cbc52e96677837aa91d014e4a5dd8de216ca374a3ac41c88c044b800ee6adf3  duckdb_ext/v2.0.1/linux_amd64/icu.duckdb_extension
+fc02378900c0a1bafcc6c4d4cf4ab59f0b7dcbe4c87022792dc8cde97a5256bf  duckdb_ext/v2.0.1/linux_amd64/postgres_scanner.duckdb_extension
+7a406c72e7783a1b862f7536b5553df978453bd5e2215274e0044ffcc2ca988d  duckdb_ext/v2.0.1/linux_amd64/ducklake.duckdb_extension
+d8bb1c0ecb28ca10c6be7d293f1518875bd1f0054beda8b5ffdde3b4436cbac3  duckdb_ext/v2.0.1/linux_arm64/httpfs.duckdb_extension
+e5081f9d02e47ada7057ba6a27aeee761cbf63ded979cd4928edd9965655125d  duckdb_ext/v2.0.1/linux_arm64/icu.duckdb_extension
+2c2ec26769359cb279cb2a7032d7a03ae70043d7f36f06d1523615ac0b464477  duckdb_ext/v2.0.1/linux_arm64/postgres_scanner.duckdb_extension
+7aeafc8d5c556c76a12e024ccad629d76cf6083c82cdf2a0e40d39d18bf7689c  duckdb_ext/v2.0.1/linux_arm64/ducklake.duckdb_extension
+883b9f2626acd76c4fbe30aa452101465ad0e46adc1fe26b6c36447743b3ba17  duckdb_ext/v2.0.1/osx_arm64/httpfs.duckdb_extension
+8a9db06064675612c1a40ee31921ea2051c8ebbfd3fc6b4b686e01ac7121e6c5  duckdb_ext/v2.0.1/osx_arm64/icu.duckdb_extension
+34dd75eebb5e0d4a656039206d416951badb5f60fd4392a109840c6022db2cca  duckdb_ext/v2.0.1/osx_arm64/postgres_scanner.duckdb_extension
+9048b52b2422d281479912153a6e05eaa247d9a9b91738c4a2204ca586361496  duckdb_ext/v2.0.1/osx_arm64/ducklake.duckdb_extension
+68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34  prometheus-3.16.0.linux-amd64.tar.gz
+fd8571b8162f4020232d886f17340bcf92e1722985ae3b4c1d096157826c0fbe  prometheus-3.16.0.linux-arm64.tar.gz
+f7c71b553316f822bdd860a3ea527ebefb2f8e944e5b7dfd419ae2653cf3ba01  prometheus-3.16.0.darwin-arm64.tar.gz

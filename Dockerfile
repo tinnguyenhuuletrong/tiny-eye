@@ -43,9 +43,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:bookworm-slim AS ext
 ARG DUCKDB_VERSION=v2.0.1
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN plat="linux_$(dpkg --print-architecture)" && mkdir -p "/ext/${DUCKDB_VERSION}/${plat}" && \
+# Each download is checked against tools.sha256, as `make ext` does (security #71).
+COPY tools.sha256 /tools.sha256
+RUN plat="linux_$(dpkg --print-architecture)" && mkdir -p "/ext/${DUCKDB_VERSION}/${plat}" && cd /ext && \
     for e in ducklake httpfs icu postgres_scanner; do \
-      curl -sSfL "https://extensions.duckdb.org/${DUCKDB_VERSION}/${plat}/${e}.duckdb_extension.gz" | gunzip > "/ext/${DUCKDB_VERSION}/${plat}/${e}.duckdb_extension"; \
+      f="${DUCKDB_VERSION}/${plat}/${e}.duckdb_extension"; \
+      curl -sSfL "https://extensions.duckdb.org/${f}.gz" | gunzip > "$f" && \
+      grep -E "  duckdb_ext/${f}\$" /tools.sha256 | sed 's|  duckdb_ext/|  |' | sha256sum -c --quiet - || exit 1; \
     done
 
 FROM scratch AS from-source
