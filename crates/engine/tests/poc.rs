@@ -289,3 +289,13 @@ fn p7_arrow_appender_round_trip() {
     conn.execute_batch(&format!("CALL ducklake_add_data_files('lake', 'spans', '{f}')")).unwrap();
     assert_eq!(count(&conn, "SELECT count(*) FROM lake.spans WHERE span_attrs['k'] = 'v3'"), 200);
 }
+
+/// Security #75: DuckDB's own attach error repeats the connection string, password included.
+#[test]
+fn a_failed_attach_does_not_print_the_catalog_password() {
+    let conn = duck::open(&duck::DuckSettings { extension_dir: ext_dir(), threads: 1, memory_limit: "256MB".into() }).unwrap();
+    let catalog = "postgres:host=127.0.0.1 port=1 user=te password=s3cret dbname=lake connect_timeout=2";
+    let e = duck::attach_lake(&conn, catalog, "/tmp/never/").expect_err("nothing listens on port 1");
+    let text = format!("{e:#}");
+    assert!(!text.contains("s3cret"), "{text}");
+}

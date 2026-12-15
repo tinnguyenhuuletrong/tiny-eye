@@ -237,6 +237,13 @@
           "description": "A catalog copy of another node that unpacks to more than this is refused (copies come from\nshared storage and are not trusted).",
           "$ref": "#/$defs/ByteSize",
           "default": "256MB"
+        },
+        "max_nodes": {
+          "description": "At most this many other nodes are attached; more are left out (and counted in\n`fleet_errors`). Nodes already attached keep their place, then the rest by id. Bounds the\ndisk and the views a party that can write to shared storage can make this node use.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 32
         }
       },
       "additionalProperties": false,
@@ -597,6 +604,12 @@
         "max_copy_bytes": {
           "description": "A catalog copy of another node that unpacks to more than this is refused (copies come from\nshared storage and are not trusted).",
           "$ref": "#/$defs/ByteSize"
+        },
+        "max_nodes": {
+          "description": "At most this many other nodes are attached; more are left out (and counted in\n`fleet_errors`). Nodes already attached keep their place, then the rest by id. Bounds the\ndisk and the views a party that can write to shared storage can make this node use.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "additionalProperties": false

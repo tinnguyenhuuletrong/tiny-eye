@@ -527,6 +527,10 @@ impl Tqs {
             },
             _ => {}
         }
+        // A time problem is reported once: the queries are checked against a placeholder range, so
+        // `$__interval`/`$__range` do not become "0ms" and add a second, misleading problem.
+        let resolved =
+            if self.time.is_some() && resolved.step_ms == 0 { Resolved { from_ms: 0, to_ms: 3_600_000, step_ms: 1_000 } } else { resolved };
         for (k, v) in &self.vars {
             if !VAR_NAME.is_match(k) || k.starts_with("__") || v.len() > 256 {
                 push("var", format!("vars.{k}"), "variable names match ^[a-z][a-z0-9_]{0,31}$; values are at most 256 characters".into());

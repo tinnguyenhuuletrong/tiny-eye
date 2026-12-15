@@ -124,6 +124,7 @@ Nodes that share `storage.url` find each other there and answer queries over all
 | `fleet.refresh_interval` | duration | `30s` | Look for the other nodes' copies this often, download the changed ones and query them with this node's data. A refresh gives up the listing and downloads not done within this time. `0s` = never. |
 | `fleet.dir` | path | `./data/fleet` | Local directory for downloaded copies. A node keeps them in `<fleet.dir>/<node.id>/` (its own id) as `fleet_<n>.ducklake`, and empties that directory at start. |
 | `fleet.max_copy_bytes` | size | `256MB` | Another node's catalog copy larger than this once decompressed is rejected (see [Copies are untrusted](../examples/run-a-fleet.md#copies-are-untrusted)). |
+| `fleet.max_nodes` | integer | `32` | Attach at most this many other nodes; more are left out and counted in `fleet_errors`. Nodes already attached keep their place, then the rest by id. Bounds the disk (up to `max_nodes × max_copy_bytes`) and the views a party that can write to shared storage can make this node use. |
 
 **Use the same `fleet.publish_interval`, `fleet.refresh_interval`, `fleet.max_copy_bytes`, `query.timeout` and `coordinator.snapshot_grace` on every node.** A node's grace protects the copies the other nodes read, so it must fit their timing too. Each manifest carries the publisher's grace, and a reader uses the smaller of its own and the publisher's. A node may still set `fleet.publish_interval: 0s` to publish nothing. Keep the nodes' clocks synced with NTP: a reader compares the publish time in a manifest with its own clock.
 
@@ -187,7 +188,7 @@ Relative paths are relative to the process's working directory.
 
 ## Effective configuration
 
-`tiny-eye config [--config <file>]` prints the effective configuration (after all layers) with secrets redacted, and exits. A starting node logs the same thing at `debug` level (`RUST_LOG=debug`). Redaction replaces non-empty `storage.s3.access_key_id` and `storage.s3.secret_access_key` with `<redacted>`, and masks a `password=` value or a `user:password@` part in `catalog.url`. The output is YAML in the config file's own grammar (sizes like `64MB`, durations like `1m`), so it can be saved and loaded back as a config file:
+`tiny-eye config [--config <file>]` prints the effective configuration (after all layers) with secrets redacted, and exits. A starting node logs the same thing at `debug` level (`RUST_LOG=debug`). Redaction replaces non-empty `storage.s3.access_key_id` and `storage.s3.secret_access_key` with `<redacted>`, and masks a `password=` value (bare or single-quoted) or a `user:password@` part in `catalog.url`. Error messages that name the catalog (a failed attach, a lock held by another process, a changed data path) mask it the same way. The output is YAML in the config file's own grammar (sizes like `64MB`, durations like `1m`), so it can be saved and loaded back as a config file:
 
 ```yaml
 node:

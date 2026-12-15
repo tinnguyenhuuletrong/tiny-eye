@@ -153,14 +153,23 @@ pub fn read(dir: &str, id: &str) -> Option<Dashboard> {
     on_disk(Path::new(dir), id).map(|(_, _, d)| d)
 }
 
+/// Problems that depend on when a document is checked: a range that was fine when saved can
+/// grow past the point limit later. Saved dashboards only warn on these.
+const TIME_PROBLEMS: &[&str] = &["time", "time_order", "too_many_points"];
+
 /// Load every dashboard in `dir` (missing dir = none). A dashboard that does not validate stops
-/// the load with its file and problems.
+/// the load with its file and problems, except for a time problem: that is logged and the
+/// dashboard loads, so a dashboard that aged cannot stop the node (security #78).
 pub fn load(dir: &str) -> Result<Vec<Dashboard>> {
     let mut out: Vec<Dashboard> = vec![];
     for p in yaml_files(Path::new(dir)) {
         let d: Dashboard =
             serde_norway::from_str(&std::fs::read_to_string(&p)?).with_context(|| format!("parsing dashboard {}", p.display()))?;
-        let problems = d.validate(crate::node::now_ms());
+        let (timing, problems): (Vec<Problem>, Vec<Problem>) =
+            d.validate(crate::node::now_ms()).into_iter().partition(|p| TIME_PROBLEMS.contains(&p.code));
+        if !timing.is_empty() {
+            tracing::warn!(file = %p.display(), problems = ?timing, "dashboard loaded with a time problem; its panels fail until it is fixed");
+        }
         if !problems.is_empty() {
             bail!("{} does not validate: {problems:?}", p.display());
         }
@@ -256,6 +265,25 @@ fn write_atomic(dir: &Path, path: &Path, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security #78: a fixed start with a fixed step saves fine, then (once the range has
+    /// grown past 11,000 steps) failed validation at the next start and stopped the node.
+    #[test]
+    fn a_dashboard_that_aged_still_loads() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut d = dash();
+        let start = crate::node::now_ms() - 40 * 3_600_000;
+        d.panels[0].query["kind"] = "timeseries".into();
+        d.panels[0].query["time"] = serde_json::json!({"from": start, "to": "now", "step": "10s"});
+        // A window from the range must not turn the time problem into another one.
+        d.panels[0].query["queries"][0]["fn"]["window"] = "$__interval".into();
+        let yaml = serde_norway::to_string(&d).expect("yaml");
+        std::fs::write(dir.path().join("shop.yaml"), yaml).expect("write");
+        let loaded = load(dir.path().to_str().expect("utf-8")).expect("a time problem is a warning at load, not a stop");
+        assert_eq!(loaded.len(), 1);
+        std::fs::write(dir.path().join("bad.yaml"), "id: bad\ntitle: \"\"\npanels: []\n").expect("write");
+        assert!(load(dir.path().to_str().expect("utf-8")).is_err(), "any other problem still stops the load");
+    }
 
     #[test]
     fn materialize_is_refused_where_points_depend_on_the_range() {

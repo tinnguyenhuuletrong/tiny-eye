@@ -84,6 +84,7 @@ fleet:
   refresh_interval: 30s     # look for other nodes' copies this often; 0s = never
   dir: ./data/fleet         # copies of other nodes' catalogs live in <dir>/<node.id>/ (this node's id), emptied at start
   max_copy_bytes: 256MB     # refuse another node's catalog copy that unpacks to more than this
+  max_nodes: 32             # attach at most this many other nodes (each copy up to max_copy_bytes on disk)
 
 query:
   timeout: 30s

@@ -310,6 +310,7 @@ when:
 - the catalog defines views or macros;
 - its tables or columns differ from this build's schema;
 - it names data files outside the publisher's prefix.
+- more than `fleet.max_nodes` (32) other nodes publish: the nodes already attached keep their place, then the rest by id, and the others are left out.
 
 A rejected copy is logged with the reason and counted in `tiny_eye_fleet_errors_total` once, and
 not downloaded again until its publisher publishes another snapshot. The node keeps that
@@ -330,6 +331,7 @@ What the bucket permissions must still guarantee is in [Security](../deep-dive/s
 | `fleet.refresh_interval` | `30s` | How often the other nodes' copies are looked for; `0s` = never |
 | `fleet.dir` | `./data/fleet` | Downloaded copies go to `<fleet.dir>/<node.id>/` as `fleet_<n>.ducklake`; that directory is emptied at start |
 | `fleet.max_copy_bytes` | `256MB` | A copy larger than this once decompressed is rejected |
+| `fleet.max_nodes` | `32` | Attach at most this many other nodes. |
 | `coordinator.snapshot_grace` | `10m` | How long an old catalog snapshot, and the files only it names, are kept after a newer one exists. A reader skips a manifest older than the smaller of its own grace and the publisher's |
 
 `coordinator.snapshot_grace` must be at least `fleet.publish_interval + 3 × fleet.refresh_interval
