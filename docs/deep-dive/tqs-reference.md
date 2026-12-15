@@ -462,6 +462,7 @@ Each problem has `code`, `path` (JSON path of the offending value, such as `quer
 | `too_many_points` | A `timeseries` would have more than 11,000 points per series. |
 | `var` | A variable name or value breaks the rules, or a matcher or condition value names an undefined variable. |
 | `queries` | A `timeseries`/`table` document has 0 or more than 10 queries. |
+| `too_many` | A list is longer than 64 items: `formulas`, `vars`, a query's `match`, `derive`, `spans`, `logs`, `agg.by`/`without` or `then.by`/`without`, or `search.spans`/`trace`/`logs`. Reported alone, before any other check. |
 | `name` | A query or formula name is invalid, duplicated, or `time`. |
 | `source` | A query does not have exactly one of `metric`, `spans`, `logs`. |
 | `metric` | The metric name does not match `^[a-zA-Z_:][a-zA-Z0-9_:]*$`. |
@@ -492,6 +493,7 @@ Each problem has `code`, `path` (JSON path of the offending value, such as `quer
 | Limit | Value | Problem code |
 | :--- | :--- | :--- |
 | Queries per document | 1 to 10 | `queries` |
+| Items in any other list (formulas, vars, matchers, conditions, derives, group labels) | 64 | `too_many` |
 | Points per series (`timeseries`) | 11,000 | `too_many_points` |
 | Regex length | 256 characters | `regex` |
 | `derive.replacement` length | 256 characters | `derive` |
