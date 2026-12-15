@@ -25,6 +25,7 @@ make hooks   # optional: pre-commit hook running fmt + clippy (the same clippy a
 
 ```bash
 make fmt lint test   # format, clippy with -D warnings, unit + integration tests
+make web-fmt         # format the web code (UI, website, examples) with Biome
 make run             # single node on 127.0.0.1:7070 with config/dev.yaml
 ```
 
@@ -40,8 +41,8 @@ make check
 ```
 
 It runs the same steps as `.github/workflows/ci.yml`, in order: `ui` (build the web UI, needs
-Node.js), `lint` (rustfmt check, clippy with `-D warnings`), `examples-lint` (Biome and `tsc`
-on the TypeScript examples, needs Bun), `test` (unit and integration tests, including the
+Node.js), `lint` (rustfmt check, clippy with `-D warnings`), `web-lint` (Biome on the UI, the
+website and the examples, plus `tsc` on the examples; needs Node.js and Bun), `test` (unit and integration tests, including the
 end-to-end comparison with Prometheus and the check that generated files are up to date),
 `conformance` (TQS against Prometheus, point by point), and `docs` (builds the documentation
 site, needs Node.js, fails on broken links).
@@ -87,6 +88,9 @@ site, needs Node.js, fails on broken links).
 ## Conventions
 
 - Rust 2024, `cargo fmt` (max width 140), clippy with `-D warnings`, `unsafe` is forbidden.
+- Web code (TypeScript, CSS, JSON): one Biome config for all of it, `biome.json` at the root
+  (width 140, double quotes, recommended rules). `make web-lint` checks, `make web-fmt` fixes.
+  Suppress a rule only on the line, with the reason: `// biome-ignore lint/...: why`.
 - Every query string is a bound parameter; only validated identifiers and numbers are formatted into SQL.
 - Errors: `anyhow` with context at boundaries; HTTP errors map to problem codes.
 

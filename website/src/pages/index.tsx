@@ -72,7 +72,15 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function Feature(props: { eyebrow: string; title: string; to: string; link: string; children: ReactNode; media: ReactNode; flip?: boolean }) {
+function Feature(props: {
+  eyebrow: string;
+  title: string;
+  to: string;
+  link: string;
+  children: ReactNode;
+  media: ReactNode;
+  flip?: boolean;
+}) {
   return (
     <section className={`${styles.feature} ${props.flip ? styles.flip : ""}`}>
       <div className={styles.featureText}>
@@ -97,8 +105,8 @@ export default function Home(): ReactNode {
           <div className={styles.heroText}>
             <h1>Metrics, logs and traces in one binary, stored as Parquet you own.</h1>
             <p className={styles.lead}>
-              tiny-eye ingests Prometheus remote-write, OTLP and Loki push, writes sorted ZSTD Parquet to disk or S3, and answers
-              queries whose metric results match Prometheus point for point. Ask Claude or ChatGPT, and they draw the answers in the chat.
+              tiny-eye ingests Prometheus remote-write, OTLP and Loki push, writes sorted ZSTD Parquet to disk or S3, and answers queries
+              whose metric results match Prometheus point for point. Ask Claude or ChatGPT, and they draw the answers in the chat.
             </p>
             <div className={styles.buttons}>
               <Link className="button button--primary button--lg" to={QUICKSTART}>
@@ -122,7 +130,7 @@ export default function Home(): ReactNode {
         </header>
 
         <ul className={styles.proof}>
-          {PROOF.map((p) => (
+          {PROOF.map(p => (
             <li key={p.title}>
               <Link to={p.to}>
                 <strong>{p.title}</strong>
@@ -138,7 +146,7 @@ export default function Home(): ReactNode {
             <Link to={WHY}>Read the details and the evidence →</Link>
           </div>
           <ul>
-            {DIFFERENT.map((d) => (
+            {DIFFERENT.map(d => (
               <li key={d.title}>
                 <Link to={`${WHY}#${d.anchor}`}>
                   <strong>
@@ -159,8 +167,8 @@ export default function Home(): ReactNode {
           link="Build dashboards as code"
           media={<img className="screenshot" src={useBaseUrl("/ui-dashboard.jpg")} alt="The Shop overview dashboard" loading="lazy" />}
         >
-          Each dashboard is a YAML file of TQS panels. Drag and resize panels in the web UI and the layout is saved back to the file,
-          as a git commit in the folder that also holds the config.
+          Each dashboard is a YAML file of TQS panels. Drag and resize panels in the web UI and the layout is saved back to the file, as a
+          git commit in the folder that also holds the config.
         </Feature>
 
         <Feature
@@ -182,8 +190,9 @@ export default function Home(): ReactNode {
             />
           }
         >
-          Mark a panel <code>materialize: true</code>. A background task stores each finished step, a refresh reads them and computes
-          only the newest part, and late data is recomputed. The answer equals the raw query; aggregations over many series on long ranges are up to 12× faster once the range is stored.
+          Mark a panel <code>materialize: true</code>. A background task stores each finished step, a refresh reads them and computes only
+          the newest part, and late data is recomputed. The answer equals the raw query; aggregations over many series on long ranges are up
+          to 12× faster once the range is stored.
         </Feature>
 
         <Feature
@@ -191,7 +200,9 @@ export default function Home(): ReactNode {
           title="From a spike to the span"
           to="/docs/examples/query-cookbook"
           link="Browse the query cookbook"
-          media={<img className="screenshot" src={useBaseUrl("/ui-explore.jpg")} alt="Explore with the Builder and TQS switch" loading="lazy" />}
+          media={
+            <img className="screenshot" src={useBaseUrl("/ui-explore.jpg")} alt="Explore with the Builder and TQS switch" loading="lazy" />
+          }
         >
           Build a query with the Builder or write TQS directly, open any trace as a waterfall, and group log lines into patterns.
         </Feature>
@@ -215,17 +226,17 @@ export default function Home(): ReactNode {
             />
           }
         >
-          tiny-eye is an MCP server. Agents find your metrics, write and check queries, and read traces and logs; in Claude and ChatGPT
-          the answers come back as charts, tables, waterfalls and whole dashboards (setup: an HTTPS tunnel and a password). For text
-          answers in Claude Code on your machine, one command: <code>{MCP_ADD}</code>
+          tiny-eye is an MCP server. Agents find your metrics, write and check queries, and read traces and logs; in Claude and ChatGPT the
+          answers come back as charts, tables, waterfalls and whole dashboards (setup: an HTTPS tunnel and a password). For text answers in
+          Claude Code on your machine, one command: <code>{MCP_ADD}</code>
         </Feature>
 
         <section className={styles.cta}>
           <div>
             <h2>Run it on your laptop</h2>
             <p>
-              Linux or macOS (Apple silicon), nothing else to install. The web UI is then on http://127.0.0.1:7070, with config,
-              dashboards and data in ~/.tiny-eye; the quickstart sends it data.
+              Linux or macOS (Apple silicon), nothing else to install. The web UI is then on http://127.0.0.1:7070, with config, dashboards
+              and data in ~/.tiny-eye; the quickstart sends it data.
             </p>
           </div>
           <div className={styles.ctaCode}>

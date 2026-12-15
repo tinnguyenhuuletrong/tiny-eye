@@ -48,7 +48,7 @@ jobs:
       - run: make tools
       - run: make ui
       - run: make lint
-      - run: make examples-lint
+      - run: make ui-lint examples-lint
       - run: make test
       - run: make conformance
 
@@ -59,4 +59,4 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v7
         with: { node-version-file: .nvmrc, cache: npm, cache-dependency-path: website/package-lock.json }
-      - run: make docs
+      - run: make website-lint docs

@@ -131,10 +131,10 @@ s3-down: ## Stop MinIO and drop its volume
 	$(COMPOSE) down -v
 
 # The same steps as .github/workflows/ci.yml, in its order: ui (Node.js), lint (rustfmt, clippy),
-# examples-lint (Bun), test (unit + integration tests, including e2e against Prometheus and the
+# web-lint (Biome on UI, website, examples; Node.js and Bun), test (unit + integration tests, including e2e against Prometheus and the
 # check that generated files are up to date), conformance, and docs (Node.js; fails on broken links).
 .PHONY: check
-check: ui lint examples-lint test conformance docs ## Everything CI runs: ui, lint, examples-lint, test, conformance, docs (needs Node.js and Bun)
+check: ui lint web-lint test conformance docs ## Everything CI runs: ui, lint, web-lint, test, conformance, docs (needs Node.js and Bun)
 
 ## ---- release
 # What the release workflow (.github/workflows/release.yml) attaches to a GitHub release, built
@@ -189,6 +189,20 @@ demo-app: ## Run the demo shop: shop-api :3000 + payments :3001 (Bun, OpenTeleme
 .PHONY: examples-lint
 examples-lint: ## Lint, format check and typecheck the TypeScript examples (Biome + tsc, needs Bun)
 	for d in examples/demo/app examples/machine; do (cd $$d && bun install --frozen-lockfile && bun run check) || exit 1; done
+
+.PHONY: ui-lint website-lint web-lint web-fmt
+ui-lint: ui/node_modules/.package-lock.json ## Lint and format check the web UI (Biome)
+	cd ui && npm run lint
+
+website-lint: ## Lint and format check the documentation site's code (Biome)
+	cd website && npm ci --no-audit --no-fund && npm run lint
+
+web-lint: ui-lint website-lint examples-lint ## Lint and format check all web code: UI, website, examples (biome.json)
+
+web-fmt: ui/node_modules/.package-lock.json ## Format and safe-fix all web code (Biome)
+	cd ui && npm run format
+	cd website && npm install --no-audit --no-fund && npm run format
+	for d in examples/demo/app examples/machine; do (cd $$d && bun install --frozen-lockfile && bun run format) || exit 1; done
 
 demo-load: ## k6 load against the demo shop via Docker (DURATION=10m for longer)
 	docker run --rm -i --add-host=host.docker.internal:host-gateway -e BASE_URL=http://host.docker.internal:3000 \

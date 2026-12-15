@@ -15,14 +15,28 @@ export type CatalogMetric = S["CatalogMetric"];
 
 const TOKEN_KEY = "tiny-eye-token";
 export function getToken(): string {
-  try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; }
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
 }
 export function setToken(t: string) {
-  try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked: token lasts for this tab */ }
+  try {
+    t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage blocked: token lasts for this tab */
+  }
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, public problems: Problem[], message: string) { super(message); }
+  constructor(
+    public status: number,
+    public problems: Problem[],
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 /** Fires when the API answers 401, so the app can ask for a token. */
@@ -31,7 +45,9 @@ export const authRequired = new EventTarget();
 /** Where API calls go instead of `fetch`: the MCP App view sends them to the host as tool calls. */
 export type Transport = (method: string, path: string, body?: unknown) => Promise<unknown>;
 let transport: Transport | null = null;
-export function setTransport(t: Transport) { transport = t; }
+export function setTransport(t: Transport) {
+  transport = t;
+}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   if (transport) return (await transport(method, path, body)) as T;
@@ -39,13 +55,25 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) });
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+  });
   const text = await res.text();
   if (res.status === 401) authRequired.dispatchEvent(new Event("required"));
   if (!res.ok) {
     let problems: Problem[] = [];
-    try { problems = (JSON.parse(text) as S["ProblemResponse"]).problems ?? []; } catch { /* plain-text error */ }
-    throw new ApiError(res.status, problems, problems.length ? problems.map(p => `${p.code} at ${p.path}: ${p.message}`).join("; ") : text.trim() || res.statusText);
+    try {
+      problems = (JSON.parse(text) as S["ProblemResponse"]).problems ?? [];
+    } catch {
+      /* plain-text error */
+    }
+    throw new ApiError(
+      res.status,
+      problems,
+      problems.length ? problems.map(p => `${p.code} at ${p.path}: ${p.message}`).join("; ") : text.trim() || res.statusText,
+    );
   }
   return (text ? JSON.parse(text) : undefined) as T;
 }

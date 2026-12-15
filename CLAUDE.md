@@ -42,6 +42,7 @@ DuckLake catalog → queried with TQS 3 (closed JSON schema compiled to DuckDB S
 ## Conventions
 
 - Rust 2024, `cargo fmt` (max width 140), clippy `-D warnings`, `unsafe` forbidden.
+- Web code: one root `biome.json` (lint + format) for UI, website and examples: `make web-lint`, `make web-fmt`.
 - Every query string is a bound parameter; only validated identifiers/numbers are formatted.
 - Errors: `anyhow` with context at boundaries; HTTP maps to problem codes (SPEC §8.12).
 - Don't edit generated code (`target/**/out/*.rs`); edit the YAML.

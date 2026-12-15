@@ -16,7 +16,7 @@ const AREAS: &[Area] = &[
     Area { name: "mcp-oauth", dir: "crates/mcp-oauth", language: Language::Rust, budget: 97 },
     Area { name: "server", dir: "crates/server", language: Language::Rust, budget: 235 },
     Area { name: "tqs", dir: "crates/tqs", language: Language::Rust, budget: 117 },
-    Area { name: "ui", dir: "ui/src", language: Language::Web, budget: 52 },
+    Area { name: "ui", dir: "ui/src", language: Language::Web, budget: 62 },
     Area { name: "examples", dir: "examples", language: Language::Web, budget: 29 },
     Area { name: "website", dir: "website/src", language: Language::Web, budget: 12 },
 ];
