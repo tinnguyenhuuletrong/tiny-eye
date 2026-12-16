@@ -67,7 +67,7 @@ that exited has no points after it ended, so "did it stop?" is answered by its s
 
 ## Reading yourself (Claude Code telemetry)
 
-When tiny-assistant runs with `TINY_CLAUDE_OTEL_ENDPOINT=http://127.0.0.1:7070`, Claude Code reports
+When `claude.telemetry` in tiny-assistant's `tiny.yaml` names this node, Claude Code reports
 to tiny-eye as `service_name = "claude-code"` (metrics: `job="claude-code"`). Claude Code chats are
 tagged `tiny_engine="claude-code"`, `tiny_session_id`, `tiny_project`, and `instance` (one per turn);
 Tiny chats on a `claude-code/...` model are tagged `tiny_engine="pi"`, and `session_id` (one per model

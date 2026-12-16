@@ -7,13 +7,14 @@ sidebar_position: 6
 `examples/machine` makes tiny-eye the eyes of an AI assistant running on your own computer. A
 small agent sends the machine's CPU, memory, load, network, disk and busiest processes to tiny-eye.
 An assistant opened in that folder reads its `CLAUDE.md` (what it may do, the metric names, query
-examples, how to save a dashboard) and gets tiny-eye's MCP tools from `.mcp.json`.
+examples, how to save a dashboard) and gets tiny-eye's MCP tools.
 
 Below, [tiny-assistant](https://github.com/tinnguyenhuuletrong/tiny-assistant), a self-hosted
-personal assistant, runs a Claude Code chat in that folder (left) while tiny-eye shows the machine
-(right). Waiting for the model is fast-forwarded.
+personal assistant, runs a chat in that folder. The charts in the chat are tiny-eye's own (MCP Apps):
+the time range and Refresh ask tiny-eye again, without the model. The machine agent had been running
+for 15 minutes, and waiting is fast-forwarded.
 
-![tiny-assistant starts the machine agent, builds a dashboard in tiny-eye, then finds and stops runaway processes](../assets/assistant-machine.gif)
+![tiny-assistant builds a dashboard of this Mac and shows it live in the chat, then finds and stops runaway processes with tiny-eye charts](../assets/assistant-machine.gif)
 
 ## Run it
 
@@ -23,9 +24,18 @@ make machine          # tiny-eye on http://127.0.0.1:7070 with examples/machine/
 
 Open an assistant in `examples/machine`:
 
-- **tiny-assistant:** add `examples/machine` as a project and start a chat with the **Claude Code**
-  engine. Claude Code chats load the folder's `CLAUDE.md`, `.mcp.json` and `.claude/settings.json`.
-- **Claude Code:** `cd examples/machine && claude`.
+- **tiny-assistant:** add tiny-eye to `assistant/tiny.yaml` (below), add `examples/machine` as a
+  project, and start a **Tiny** chat there. It loads the folder's `CLAUDE.md`.
+- **Claude Code:** `cd examples/machine && claude`. It gets the tools from `.mcp.json` and answers in
+  text.
+
+```yaml
+mcp:
+  servers:
+    tiny-eye:
+      url: http://127.0.0.1:7070/mcp
+      viewTools: [run_tqs]   # dashboards in the chat may load their panels without asking
+```
 
 Then ask:
 
@@ -46,11 +56,13 @@ What happens:
 ## Watch the assistant too
 
 The machine agent shows what the computer does; Claude Code's own OpenTelemetry shows what the
-assistant does on it. In tiny-assistant's `.env`:
+assistant does on it. In tiny-assistant's `assistant/tiny.yaml`:
 
-```bash
-TINY_CLAUDE_OTEL_ENDPOINT=http://127.0.0.1:7070
-# TINY_CLAUDE_OTEL_CONTENT=1   # also prompts, responses, Bash commands and tool output
+```yaml
+claude:
+  telemetry:
+    endpoint: http://127.0.0.1:7070
+    # content: true   # also prompts, responses, Bash commands and tool output
 ```
 
 After a daemon restart, Claude Code chats and Tiny chats on a `claude-code/...` model send their
@@ -76,7 +88,7 @@ calls arrive as separate traces (no `claude_code.interaction` root span).
 | --- | --- |
 | `agent.ts` | The machine agent (Bun, TypeScript). OTLP/HTTP JSON, no runtime dependencies, macOS and Linux. `MACHINE_NAME`, `MACHINE_INTERVAL`, `MACHINE_TOP`, `MACHINE_PROCESSES=user` |
 | `CLAUDE.md` | The assistant's contract: what runs where, the metric table, query examples, dashboard format, and rules for acting on the machine (no `sudo`, only the user's own processes) |
-| `.mcp.json`, `tiny-eye-mcp.sh` | Starts `tiny-eye mcp` against the local node; `.claude/settings.json` enables it without a prompt |
+| `.mcp.json`, `tiny-eye-mcp.sh` | For Claude Code: starts `tiny-eye mcp` against the local node; `.claude/settings.json` enables it without a prompt |
 | `tiny-eye.yaml` | Data under `examples/machine/data`; dashboards from `examples/machine/dashboards` |
 | `runaway-job.sh` | A process named `runaway-job` that pins one core (`make machine-hog`) |
 
@@ -87,8 +99,8 @@ The metrics follow the OpenTelemetry system conventions after tiny-eye's name tr
 `examples/machine/CLAUDE.md`.
 
 :::caution[It really controls the machine]
-tiny-assistant runs Claude Code chats with permissions bypassed by default, so `CLAUDE.md` is what
-keeps the assistant in bounds. Read it, and tighten it, before you point an assistant at a machine
+tiny-assistant runs commands without asking by default, so `CLAUDE.md` is what keeps the assistant
+in bounds. Read it, and tighten it, before you point an assistant at a machine
 you care about.
 :::
 

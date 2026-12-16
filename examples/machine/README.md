@@ -2,21 +2,20 @@
 
 This folder turns tiny-eye into the eyes of an AI assistant running on your machine. A small agent
 sends the computer's CPU, memory, load, network, disk and busiest processes to tiny-eye; an
-assistant opened in this folder (Claude Code, or a Claude Code chat in
-[tiny-assistant](https://github.com/tinnguyenhuuletrong/tiny-assistant)) reads `CLAUDE.md`, gets
-tiny-eye's MCP tools from `.mcp.json`, and can then start things, build dashboards, find problems
-and fix them.
+assistant opened in this folder ([tiny-assistant](https://github.com/tinnguyenhuuletrong/tiny-assistant)
+or Claude Code) reads `CLAUDE.md`, gets tiny-eye's MCP tools, and can then start things, build
+dashboards, find problems and fix them.
 
-![tiny-assistant starts the machine agent, builds a dashboard in tiny-eye, then finds and stops runaway processes](../../docs/assets/assistant-machine.gif)
+![tiny-assistant builds a dashboard of this Mac and shows it live in the chat, then finds and stops runaway processes with tiny-eye charts](../../docs/assets/assistant-machine.gif)
 
 | File | What it is |
 | --- | --- |
 | `agent.ts` | The machine agent: OTLP/HTTP JSON every 5 s, no runtime dependencies (Bun 1.x, macOS or Linux) |
 | `tiny-eye.yaml` | tiny-eye config: data under `examples/machine/data`, dashboards in `dashboards/` |
 | `CLAUDE.md` | What the assistant may do here, the metric names, query examples, how to save a dashboard |
-| `.mcp.json`, `tiny-eye-mcp.sh` | tiny-eye's MCP bridge for an assistant started in this folder (`.claude/settings.json` enables it) |
+| `.mcp.json`, `tiny-eye-mcp.sh` | tiny-eye's MCP bridge for Claude Code started in this folder (`.claude/settings.json` enables it) |
 | `runaway-job.sh` | Starts a process that pins one CPU core, for the assistant to find |
-| `dashboards/` | Dashboards the assistant saves (tiny-eye writes them here). `machine.yaml` ("This Mac") is the one it built in the video; `claude-code.yaml` watches the assistant itself |
+| `dashboards/` | Dashboards the assistant saves (tiny-eye writes them here). `machine.yaml` ("This Mac") is one an assistant built; `claude-code.yaml` watches the assistant itself |
 
 ## Run it
 
@@ -28,8 +27,17 @@ make machine          # terminal 1: tiny-eye on http://127.0.0.1:7070 with this 
 
 Then open an assistant in `examples/machine`:
 
-- **tiny-assistant:** add `examples/machine` as a project, start a chat with the **Claude Code** engine.
-- **Claude Code:** `cd examples/machine && claude`.
+- **tiny-assistant:** add tiny-eye to `assistant/tiny.yaml` (below), add `examples/machine` as a
+  project, start a **Tiny** chat. tiny-eye's charts show in the chat.
+- **Claude Code:** `cd examples/machine && claude`. It uses `.mcp.json` and answers in text.
+
+```yaml
+mcp:
+  servers:
+    tiny-eye:
+      url: http://127.0.0.1:7070/mcp
+      viewTools: [run_tqs]   # dashboards in the chat may load their panels without asking
+```
 
 Ask, for example:
 
@@ -46,11 +54,13 @@ hand), saves the dashboard with `PUT /api/v1/dashboards/<id>` (tiny-eye validate
 
 The machine agent shows what the computer does; Claude Code's own OpenTelemetry shows what the
 assistant does on it: every model request, tool call (which tool, how long, whether it worked),
-token and cost, prompt, and hook. tiny-eye takes both. In tiny-assistant's `.env`:
+token and cost, prompt, and hook. tiny-eye takes both. In tiny-assistant's `assistant/tiny.yaml`:
 
-```bash
-TINY_CLAUDE_OTEL_ENDPOINT=http://127.0.0.1:7070
-# TINY_CLAUDE_OTEL_CONTENT=1   # also prompts, responses, Bash commands and tool output
+```yaml
+claude:
+  telemetry:
+    endpoint: http://127.0.0.1:7070
+    # content: true   # also prompts, responses, Bash commands and tool output
 ```
 
 Restart the daemon. Claude Code chats now report to tiny-eye tagged with their engine
@@ -86,19 +96,22 @@ conventions after tiny-eye's translation (dots become underscores, counters get 
 
 `CLAUDE.md` is the contract: start and stop tiny-eye and the agent, inspect processes, and stop a
 process only after identifying it and checking it belongs to the user and is not a system process;
-never `sudo`, never delete files outside `data/`. Claude Code chats in tiny-assistant run with
-permissions bypassed by default, so these instructions are what keeps the assistant in bounds:
+never `sudo`, never delete files outside `data/`. tiny-assistant runs commands without asking by
+default, so these instructions are what keeps the assistant in bounds:
 read them before you point it at a machine you care about.
 
 ## Re-record the video
 
-With tiny-eye (`make machine`) and a tiny-assistant daemon running (started with
-`TINY_CLAUDE_OTEL_ENDPOINT=http://127.0.0.1:7070`, so step 4 has the assistant's own telemetry to
-read), `examples/machine` added as a project, and no machine agent running yet:
+Use an empty tiny-assistant data folder, so no past chats show, with tiny-eye in `tiny.yaml` as above
+and `examples/machine` added as a project. Let the agent run for 15 minutes first, so the charts have
+a history; these settings keep your host name and other users' processes out of the video:
 
 ```bash
+make machine
+MACHINE_NAME=my-mac MACHINE_PROCESSES=user make machine-agent
 TINY_ASSISTANT_URL=http://127.0.0.1:7777 node docs/assets/media/record.mjs assistant-machine
 ```
 
-The recording used `MACHINE_NAME=my-mac MACHINE_PROCESSES=user` in the daemon's environment and an
-empty tiny-assistant data directory, so no host name, other users' processes or past chats show.
+Delete the dashboard it saved in `dashboards/` after. For short answers in the video, the recording had
+this line in tiny-assistant's `assistant/SYSTEM.md`: "Answer in one or two short sentences. No tables,
+no text charts."
