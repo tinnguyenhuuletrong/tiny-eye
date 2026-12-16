@@ -10,11 +10,12 @@ An assistant opened in that folder reads its `CLAUDE.md` (what it may do, the me
 examples, how to save a dashboard) and gets tiny-eye's MCP tools.
 
 Below, [tiny-assistant](https://github.com/tinnguyenhuuletrong/tiny-assistant), a self-hosted
-personal assistant, runs a chat in that folder. The charts in the chat are tiny-eye's own (MCP Apps):
-the time range and Refresh ask tiny-eye again, without the model. The machine agent had been running
-for 15 minutes, and waiting is fast-forwarded.
+personal assistant, runs a chat in that folder (left) while tiny-eye shows the machine (right). The
+charts in the chat are tiny-eye's own (MCP Apps): the time range and Refresh ask tiny-eye again,
+without the model. The machine agent had been running for 15 minutes and reported only a few named
+processes. Waiting is fast-forwarded.
 
-![tiny-assistant builds a dashboard of this Mac and shows it live in the chat, then finds and stops runaway processes with tiny-eye charts](../assets/assistant-machine.gif)
+![tiny-assistant on the left builds a dashboard and shows it live in the chat, tiny-eye on the right shows the same data; then the assistant finds and stops runaway processes](../assets/assistant-machine.gif)
 
 ## Run it
 

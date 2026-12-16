@@ -70,7 +70,7 @@ metrics agent for this computer, builds its dashboard in tiny-eye, then finds an
 process ([guide](docs/examples/assistant-machine.md)). tiny-assistant shows tiny-eye's charts in the
 chat, with a working time range:
 
-<img src="docs/assets/assistant-machine.gif" alt="tiny-assistant builds a dashboard of this Mac and shows it live in the chat, then finds and stops runaway processes with tiny-eye charts" width="100%">
+<img src="docs/assets/assistant-machine.gif" alt="tiny-assistant on the left builds a dashboard and shows it live in the chat, tiny-eye on the right shows the same data; then the assistant finds and stops runaway processes" width="100%">
 
 ## How it works
 

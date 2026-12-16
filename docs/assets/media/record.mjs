@@ -204,27 +204,31 @@ async function recordTour(name, steps, { width = 1440, height = 900, fps = 12 } 
   rmSync(dir, { recursive: true, force: true });
 }
 
-// One live tab. steps(tab, ctl) returns the start time; ctl.speed(n) fast-forwards from now on (with an
-// on-screen badge), ctl.speed(1) resumes.
-async function recordLive(name, url, steps, { width = 1280, height = 900, fps = 8 } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), `tiny-eye-${name}-`));
-  const tab = await openTab(url, width, height, fps, dir);
+// Several tabs side by side (same height), recorded at once and joined with hstack.
+// steps(tabs, ctl): ctl.speed(n) fast-forwards from now on (with an on-screen badge), ctl.speed(1) resumes.
+async function recordSplit(name, specs, steps, { height = 900, fps = 8, gap = 2 } = {}) {
+  const dirs = specs.map(() => mkdtempSync(join(tmpdir(), `tiny-eye-${name}-`)));
+  const tabs = await Promise.all(specs.map((s, i) => openTab(s.url, s.width, height, fps, dirs[i])));
   const marks = [];
   const BADGE = (n) => `(() => { let e = document.getElementById('rec-ff'); if (!e) { e = document.createElement('div'); e.id = 'rec-ff'; Object.assign(e.style, { position: 'fixed', right: '14px', bottom: '14px', zIndex: 99999, padding: '6px 11px', borderRadius: '999px', background: 'rgba(17,20,28,.86)', color: '#5eead4', font: '600 13px ui-monospace, Menlo, monospace', pointerEvents: 'none' }); document.body.appendChild(e); } e.textContent = '⏩ ${n}×'; e.hidden = ${n <= 1}; })()`;
   const ctl = {
     async speed(n) {
       marks.push({ t: performance.now(), speed: n });
-      await tab.b.evaluate(BADGE(n));
+      await Promise.all(tabs.map((t) => t.b.evaluate(BADGE(n)).catch(() => {})));
     },
   };
   let t0, t1;
   try {
-    t0 = await steps(tab, ctl);
+    t0 = await steps(tabs, ctl);
     t1 = performance.now();
-  } finally { await tab.stop(); }
+  } finally { await Promise.all(tabs.map((t) => t.stop())); }
+  t0 ??= Math.max(...tabs.map((t) => t.frames[0].t));
+  const parts = tabs.map((t, i) => { const out = join(dirs[i], "side.mp4"); encodeMp4(join(dirs[i], "list.txt"), timeline(t.frames, marks, t0, t1), out); return out; });
   const mp4 = join(OUT, `${name}.mp4`);
-  encodeMp4(join(dir, "list.txt"), timeline(tab.frames, marks, t0, t1), mp4);
-  rmSync(dir, { recursive: true, force: true });
+  const inputs = parts.flatMap((p) => ["-i", p]);
+  const pads = parts.map((_, i) => `[${i}:v]pad=iw+${i < parts.length - 1 ? gap : 0}:ih:0:0:color=#0b0d12[v${i}]`).join(";");
+  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...inputs, "-filter_complex", `${pads};${parts.map((_, i) => `[v${i}]`).join("")}hstack=inputs=${parts.length}:shortest=1,format=yuv420p[out]`, "-map", "[out]", "-c:v", "libx264", "-crf", "22", "-preset", "slow", "-movflags", "+faststart", "-an", mp4]);
+  dirs.forEach((d) => rmSync(d, { recursive: true, force: true }));
   return mp4;
 }
 
@@ -249,7 +253,8 @@ const byText = (sel, text) => `[...document.querySelectorAll(${JSON.stringify(se
 
 const JOBS = {
   "assistant-machine": async () => {
-    // A Tiny chat in tiny-assistant watches this machine with tiny-eye, and shows tiny-eye's charts in the chat.
+    // A Tiny chat in tiny-assistant (left) watches this machine with tiny-eye and shows its charts; tiny-eye's own UI
+    // (right) shows the same data.
     // Setup: "Re-record the video" in examples/machine/README.md.
     const TA = process.env.TINY_ASSISTANT_URL ?? "http://127.0.0.1:7777";
     const get = async (url) => (await fetch(url)).json();
@@ -263,7 +268,9 @@ const JOBS = {
     const PROMPT2 = "My fan just got loud. Find what is eating the CPU, show me the chart, and stop it.";
     const PROMPT3 = "Did it help? Open the dashboard again.";
 
-    const mp4 = await recordLive("assistant-machine", TA, async (tab, ctl) => {
+    const dashboards = async () => (await get(`${URL_}/api/v1/dashboards`).catch(() => [])).map((d) => d.id);
+    const before = await dashboards();
+    const mp4 = await recordSplit("assistant-machine", [{ url: TA, width: 620 }, { url: URL_, width: 980 }], async ([tab, eye], ctl) => {
       const send = async (text) => {
         await tab.click(`document.querySelector('textarea')`);
         await tab.type(text, 24);
@@ -271,10 +278,11 @@ const JOBS = {
         await tab.key("Enter");
         await sleep(1500);
       };
-      const untilIdle = async (maxMs) => {
+      const untilIdle = async (maxMs, onTick = async () => {}) => {
         await sleep(4000);
         const end = Date.now() + maxMs;
-        while (await busy()) { if (Date.now() > end) throw new Error("the assistant did not finish in time"); await sleep(1000); }
+        while (await busy()) { if (Date.now() > end) throw new Error("the assistant did not finish in time"); await onTick(); await sleep(1000); }
+        await onTick();
       };
       // The newest chart card whose header (tool name and arguments) has this text.
       const card = (text) => `[...document.querySelectorAll('iframe')].map(f => { let e = f; while (e && !e.textContent.includes('mcp__')) e = e.parentElement; return e; }).filter(e => e?.textContent.includes(${JSON.stringify(text)})).at(-1)`;
@@ -282,13 +290,6 @@ const JOBS = {
         await tab.waitFor(card(text));
         await tab.b.evaluate(`${card(text)}.scrollIntoView({ behavior: 'smooth', block: 'start' })`);
         await sleep(1200);
-      };
-      // A slow scroll through a chart that is taller than the window, and back to its top.
-      const tour = async (text) => {
-        for (const block of ["end", "start"]) {
-          await tab.b.evaluate(`${card(text)}.scrollIntoView({ behavior: 'smooth', block: '${block}' })`);
-          await sleep(3500);
-        }
       };
       // The chart is another site's frame: the page cannot look inside, so its buttons are hit by position.
       const clickInChart = async (text, fromRight, fromTop) => {
@@ -300,47 +301,59 @@ const JOBS = {
         for (const type of ["mousePressed", "mouseReleased"]) await tab.b.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
       };
 
+      await eye.go("/#/logs");
       await tab.go(`/#/s/${session.id}`);
       await tab.waitFor(`document.querySelector('textarea')`);
       const t0 = performance.now();
       await sleep(1000);
       // 1: the servers of tiny.yaml
+      await tab.click(`document.querySelector('[aria-label="Open sidebar"]')`);
       await tab.click(`[...document.querySelectorAll('button')].find(e => e.textContent.includes('MCP servers'))`);
       await sleep(2200);
       await tab.b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await sleep(500);
-      // 2: build a dashboard, and use it in the chat
+      // 2: build a dashboard; tiny-eye opens it as soon as it is saved, the chat when the assistant shows it
       await send(PROMPT1);
       await ctl.speed(8);
-      await untilIdle(8 * 60_000);
+      let opened = false;
+      await untilIdle(8 * 60_000, async () => {
+        const id = opened ? undefined : (await dashboards()).find((d) => !before.includes(d));
+        if (!id) return;
+        opened = true;
+        await eye.go(`/#/d/${id}`);
+        await eye.click(byText("button", "15m"));
+      });
+      await eye.reload();
       await sleep(3000);
       await ctl.speed(1);
       await showChart("get_dashboard");
-      await sleep(3000);
-      await clickInChart("get_dashboard", 243, 18); // 15m
       await sleep(2500);
-      await tour("get_dashboard");
+      await clickInChart("get_dashboard", 243, 18); // 15m
+      await sleep(4000);
       // 3: a runaway process appears; let a few samples land, then ask
       for (let i = 0; i < 3; i++) spawn("sh", [join(HERE, "../../../examples/machine/runaway-job.sh")], { detached: true, stdio: "ignore" }).unref();
       await ctl.speed(12);
       await sleep(40_000);
+      await eye.reload();
+      await sleep(2000);
       await ctl.speed(1);
       await clickInChart("get_dashboard", 38, 18); // Refresh
-      await sleep(4000);
+      await sleep(3500);
       await send(PROMPT2);
       await ctl.speed(8);
       await untilIdle(6 * 60_000);
       await sleep(2000);
       await ctl.speed(1);
       await showChart("timeseries");
-      await sleep(6000);
-      // 4: the proof
+      await sleep(5000);
+      // 4: the proof, on both sides
       await ctl.speed(12);
       await sleep(30_000);
       await ctl.speed(1);
       await send(PROMPT3);
       await ctl.speed(8);
       await untilIdle(4 * 60_000);
+      await eye.reload();
       await sleep(3000);
       await ctl.speed(1);
       await showChart("get_dashboard");
@@ -348,7 +361,7 @@ const JOBS = {
       await sleep(7000);
       return t0;
     });
-    await withIntro("assistant-machine", mp4, "assistant-machine-intro.html", { width: 1280, height: 900, poster: 0.92 });
+    await withIntro("assistant-machine", mp4, "assistant-machine-intro.html", { width: 1602, height: 900, poster: 0.92 });
     console.log(`session ${session.id} in ${TA}`);
   },
   "how-it-works": () => recordAnimation("how-it-works", "how-it-works.html"),

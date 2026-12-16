@@ -6,7 +6,7 @@ assistant opened in this folder ([tiny-assistant](https://github.com/tinnguyenhu
 or Claude Code) reads `CLAUDE.md`, gets tiny-eye's MCP tools, and can then start things, build
 dashboards, find problems and fix them.
 
-![tiny-assistant builds a dashboard of this Mac and shows it live in the chat, then finds and stops runaway processes with tiny-eye charts](../../docs/assets/assistant-machine.gif)
+![tiny-assistant on the left builds a dashboard and shows it live in the chat, tiny-eye on the right shows the same data; then the assistant finds and stops runaway processes](../../docs/assets/assistant-machine.gif)
 
 | File | What it is |
 | --- | --- |
@@ -90,7 +90,7 @@ conventions after tiny-eye's translation (dots become underscores, counters get 
 | `MACHINE_NAME` | the hostname | the `instance` label |
 | `MACHINE_INTERVAL` | `5` | seconds between samples |
 | `MACHINE_TOP` | `8` | how many of the busiest processes to report |
-| `MACHINE_PROCESSES` | `all` | `user`: only processes of the user running the agent |
+| `MACHINE_PROCESSES` | `all` | `user`: only processes of the user running the agent; or process names, separated by commas: only these |
 
 ## What the assistant may do
 
@@ -104,11 +104,11 @@ read them before you point it at a machine you care about.
 
 Use an empty tiny-assistant data folder, so no past chats show, with tiny-eye in `tiny.yaml` as above
 and `examples/machine` added as a project. Let the agent run for 15 minutes first, so the charts have
-a history; these settings keep your host name and other users' processes out of the video:
+a history; these settings keep your host name and the names of your other processes out of the video:
 
 ```bash
 make machine
-MACHINE_NAME=my-mac MACHINE_PROCESSES=user make machine-agent
+MACHINE_NAME=my-mac MACHINE_PROCESSES="WindowServer,Google Chrome,tiny-eye,bun,runaway-job" make machine-agent
 TINY_ASSISTANT_URL=http://127.0.0.1:7777 node docs/assets/media/record.mjs assistant-machine
 ```
 
