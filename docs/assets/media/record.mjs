@@ -253,112 +253,115 @@ const byText = (sel, text) => `[...document.querySelectorAll(${JSON.stringify(se
 
 const JOBS = {
   "assistant-machine": async () => {
-    // tiny-assistant (left) drives this machine through examples/machine; tiny-eye (right) shows it.
-    // Needs: tiny-eye with examples/machine/tiny-eye.yaml (make machine), a tiny-assistant daemon with
-    // examples/machine added as a project, and no machine agent running yet (the assistant starts it).
-    // Step 4 needs the daemon started with TINY_CLAUDE_OTEL_ENDPOINT=<tiny-eye>, so Claude Code's own telemetry
-    // fills the claude-code dashboard, Traces and Logs.
+    // A Tiny chat in tiny-assistant (left) watches this machine with tiny-eye and shows its charts; tiny-eye's own UI
+    // (right) shows the same data.
+    // Setup: "Re-record the video" in examples/machine/README.md.
     const TA = process.env.TINY_ASSISTANT_URL ?? "http://127.0.0.1:7777";
     const get = async (url) => (await fetch(url)).json();
-    const project = (await get(`${TA}/api/state`)).projects.find((p) => p.path.endsWith("examples/machine"));
+    const state = await get(`${TA}/api/state`);
+    const project = state.projects.find((p) => p.path.endsWith("examples/machine"));
     if (!project) throw new Error(`add examples/machine as a project in tiny-assistant (${TA}) first`);
-    const session = await (await fetch(`${TA}/api/sessions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, engine: "claude-code" }) })).json();
+    if (!state.mcp?.some((s) => s.name === "tiny-eye" && s.state === "ready")) throw new Error("add tiny-eye to mcp.servers in tiny.yaml first");
+    const session = await (await fetch(`${TA}/api/sessions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, engine: "pi" }) })).json();
     const busy = async () => (await get(`${TA}/api/state`)).sessions.find((s) => s.id === session.id)?.busy;
-    const PROMPT1 = "Start watching this Mac with tiny-eye, then build me a dashboard for it: CPU, memory, load, network, disk and the busiest processes.";
-    const PROMPT2 = "My fan just got loud. Use tiny-eye to find what is eating the CPU, and stop it.";
-    const PROMPT3 = "What did you spend and run while doing all that? Check your own telemetry in tiny-eye.";
-    const send = async (ta, text) => {
-      await ta.click(`document.querySelector('textarea')`);
-      await ta.type(text, 24);
-      await sleep(500);
-      await ta.key("Enter");
-    };
-    const untilIdle = async (eye, maxMs, onTick = async () => {}) => {
-      await sleep(4000);
-      const end = Date.now() + maxMs;
-      while (Date.now() < end) { await onTick(); if (!(await busy())) return; await sleep(2000); }
-      throw new Error("the assistant did not finish in time");
-    };
-    const mp4 = await recordSplit("assistant-machine", [{ url: TA, width: 620 }, { url: URL_, width: 980 }], async ([ta, eye], ctl) => {
+    const PROMPT1 = "Build a small dashboard for this Mac with tiny-eye: CPU, load and the busiest processes. Then open it here in the chat.";
+    const PROMPT2 = "My fan just got loud. Find what is eating the CPU, show me the chart, and stop it.";
+    const PROMPT3 = "Did it help? Open the dashboard again.";
+
+    const dashboards = async () => (await get(`${URL_}/api/v1/dashboards`).catch(() => [])).map((d) => d.id);
+    const before = await dashboards();
+    const mp4 = await recordSplit("assistant-machine", [{ url: TA, width: 620 }, { url: URL_, width: 980 }], async ([tab, eye], ctl) => {
+      const send = async (text) => {
+        await tab.click(`document.querySelector('textarea')`);
+        await tab.type(text, 24);
+        await sleep(500);
+        await tab.key("Enter");
+        await sleep(1500);
+      };
+      const untilIdle = async (maxMs, onTick = async () => {}) => {
+        await sleep(4000);
+        const end = Date.now() + maxMs;
+        while (await busy()) { if (Date.now() > end) throw new Error("the assistant did not finish in time"); await onTick(); await sleep(1000); }
+        await onTick();
+      };
+      // The newest chart card whose header (tool name and arguments) has this text.
+      const card = (text) => `[...document.querySelectorAll('iframe')].map(f => { let e = f; while (e && !e.textContent.includes('mcp__')) e = e.parentElement; return e; }).filter(e => e?.textContent.includes(${JSON.stringify(text)})).at(-1)`;
+      const showChart = async (text) => {
+        await tab.waitFor(card(text));
+        await tab.b.evaluate(`${card(text)}.scrollIntoView({ behavior: 'smooth', block: 'start' })`);
+        await sleep(1200);
+      };
+      // The chart is another site's frame: the page cannot look inside, so its buttons are hit by position.
+      const clickInChart = async (text, fromRight, fromTop) => {
+        const r = await tab.b.evaluate(`(() => { const r = ${card(text)}.querySelector('iframe').getBoundingClientRect(); return { x: r.right, y: r.top }; })()`);
+        const x = r.x - fromRight, y = r.y + fromTop;
+        await tab.hover(x, y);
+        await sleep(900);
+        await tab.b.evaluate(`__ripple(${x}, ${y})`);
+        for (const type of ["mousePressed", "mouseReleased"]) await tab.b.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      };
+
       await eye.go("/#/logs");
-      await ta.go(`/#/s/${session.id}`);
+      await tab.go(`/#/s/${session.id}`);
+      await tab.waitFor(`document.querySelector('textarea')`);
       const t0 = performance.now();
-      await ta.waitFor(`document.querySelector('textarea')`);
-      await sleep(1500);
-      // 1 + 2: start watching, build a dashboard. Switch the right side to it as soon as it exists.
-      await send(ta, PROMPT1);
-      await sleep(1500);
-      await ctl.speed(6);
-      let dash = null;
-      await untilIdle(eye, 8 * 60_000, async () => {
-        if (dash) return;
-        // claude-code.yaml ships with the example; wait for the one the assistant builds.
-        const list = (await get(`${URL_}/api/v1/dashboards`).catch(() => [])).filter((d) => d.id !== "claude-code");
-        if (list.length) {
-          dash = list[0].id;
-          await eye.go(`/#/d/${dash}`);
-          await eye.click(byText("button", "15m")).catch(() => {});
-        }
-      });
-      await ctl.speed(1);
-      await sleep(6000);
-      // 3: a runaway process appears; let a few samples land, then ask.
-      for (let i = 0; i < 3; i++) spawn("sh", [join(HERE, "../../../examples/machine/runaway-job.sh")], { detached: true, stdio: "ignore" }).unref();
-      await ctl.speed(6);
-      await sleep(35_000);
-      await eye.reload();
-      await sleep(3000);
-      await ctl.speed(1);
-      await sleep(2500);
-      await send(ta, PROMPT2);
-      await sleep(1500);
-      await ctl.speed(6);
-      await untilIdle(eye, 6 * 60_000);
-      await ctl.speed(1);
-      await sleep(5000);
-      // the dashboard after the fix
-      await ctl.speed(6);
-      await sleep(25_000);
-      await eye.reload();
-      await sleep(3000);
-      await ctl.speed(1);
-      await sleep(5000);
-      // 4: the assistant reads its own telemetry; the right side shows the claude-code dashboard.
-      await eye.go("/#/d/claude-code");
-      await eye.click(byText("button", "1h")).catch(() => {});
-      await sleep(2000);
-      await send(ta, PROMPT3);
-      await sleep(1500);
-      await ctl.speed(6);
-      await untilIdle(eye, 6 * 60_000);
-      await eye.reload();
-      await ctl.speed(1);
-      await sleep(5000);
-      // ... and the same telemetry as traces (a tool call's waterfall) and as events in Logs.
-      const pick = (label, value) => eye.b.evaluate(`(() => { const s = [...document.querySelectorAll('label.select')].find(l => l.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector('select'); if (s) { s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); } })()`);
-      try {
-      await eye.click(`document.querySelector('a[href="#/traces"]')`);
-      await sleep(1200);
-      await eye.click(`[...document.querySelectorAll('label.select')].find(l => l.textContent.trim().startsWith('service'))?.querySelector('select')`);
-      await pick("service", "claude-code");
-      await sleep(800);
-      await eye.click(`[...document.querySelectorAll('label.select')].find(l => l.textContent.trim().startsWith('span name'))?.querySelector('input')`);
-      await eye.type("claude_code.tool", 40);
-      await eye.waitFor(`document.querySelector('tr.click')`);
-      await sleep(2000);
-      await eye.click(`document.querySelector('tr.click')`);
-      await sleep(5000);
-      await eye.b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await sleep(1000);
+      // 1: the servers of tiny.yaml
+      await tab.click(`document.querySelector('[aria-label="Open sidebar"]')`);
+      await tab.click(`[...document.querySelectorAll('button')].find(e => e.textContent.includes('MCP servers'))`);
+      await sleep(2200);
+      await tab.b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await sleep(500);
-      await eye.click(`document.querySelector('a[href="#/logs"]')`);
-      await sleep(1200);
-      await eye.click(`[...document.querySelectorAll('label.select')].find(l => l.textContent.trim().startsWith('service'))?.querySelector('select')`);
-      await pick("service", "claude-code");
-      await sleep(5500);
-      } catch (e) { console.error("traces/logs tour:", e.message); await sleep(3000); }
+      // 2: build a dashboard; tiny-eye opens it as soon as it is saved, the chat when the assistant shows it
+      await send(PROMPT1);
+      await ctl.speed(8);
+      let opened = false;
+      await untilIdle(8 * 60_000, async () => {
+        const id = opened ? undefined : (await dashboards()).find((d) => !before.includes(d));
+        if (!id) return;
+        opened = true;
+        await eye.go(`/#/d/${id}`);
+        await eye.click(byText("button", "15m"));
+      });
+      await eye.reload();
+      await sleep(3000);
+      await ctl.speed(1);
+      await showChart("get_dashboard");
+      await sleep(2500);
+      await clickInChart("get_dashboard", 243, 18); // 15m
+      await sleep(4000);
+      // 3: a runaway process appears; let a few samples land, then ask
+      for (let i = 0; i < 3; i++) spawn("sh", [join(HERE, "../../../examples/machine/runaway-job.sh")], { detached: true, stdio: "ignore" }).unref();
+      await ctl.speed(12);
+      await sleep(40_000);
+      await eye.reload();
+      await sleep(2000);
+      await ctl.speed(1);
+      await clickInChart("get_dashboard", 38, 18); // Refresh
+      await sleep(3500);
+      await send(PROMPT2);
+      await ctl.speed(8);
+      await untilIdle(6 * 60_000);
+      await sleep(2000);
+      await ctl.speed(1);
+      await showChart("timeseries");
+      await sleep(5000);
+      // 4: the proof, on both sides
+      await ctl.speed(12);
+      await sleep(30_000);
+      await ctl.speed(1);
+      await send(PROMPT3);
+      await ctl.speed(8);
+      await untilIdle(4 * 60_000);
+      await eye.reload();
+      await sleep(3000);
+      await ctl.speed(1);
+      await showChart("get_dashboard");
+      await clickInChart("get_dashboard", 243, 18); // 15m
+      await sleep(7000);
       return t0;
     });
-    await withIntro("assistant-machine", mp4, "assistant-machine-intro.html", { width: 1602, height: 900, poster: 0.55 });
+    await withIntro("assistant-machine", mp4, "assistant-machine-intro.html", { width: 1602, height: 900, poster: 0.92 });
     console.log(`session ${session.id} in ${TA}`);
   },
   "how-it-works": () => recordAnimation("how-it-works", "how-it-works.html"),

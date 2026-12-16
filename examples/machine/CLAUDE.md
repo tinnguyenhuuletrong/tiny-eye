@@ -67,7 +67,7 @@ that exited has no points after it ended, so "did it stop?" is answered by its s
 
 ## Reading yourself (Claude Code telemetry)
 
-When tiny-assistant runs with `TINY_CLAUDE_OTEL_ENDPOINT=http://127.0.0.1:7070`, Claude Code reports
+When `claude.telemetry` in tiny-assistant's `tiny.yaml` names this node, Claude Code reports
 to tiny-eye as `service_name = "claude-code"` (metrics: `job="claude-code"`). Claude Code chats are
 tagged `tiny_engine="claude-code"`, `tiny_session_id`, `tiny_project`, and `instance` (one per turn);
 Tiny chats on a `claude-code/...` model are tagged `tiny_engine="pi"`, and `session_id` (one per model
@@ -112,7 +112,8 @@ A dashboard is `{id, title, panels: [{ui, query}]}`: `query` is a TQS document, 
 `{display, unit, w, h}` with `display` one of `stat`, `timeseries`, `bar`, `table`, `logs`,
 `w` 1-12 columns and `h` 1-8 rows (stats look right at `w: 3, h: 2`, charts at `w: 6, h: 4`).
 Units: `bytes` formats bytes, `%` expects 0-100, `s`/`ms` format durations, anything else is
-printed after the number. To show a 0-1 metric as a percentage, mark the query `"hidden": true`
+printed after the number. Always send a `title` in plain words ("This Mac"); without it people see
+the id. To show a 0-1 metric as a percentage, mark the query `"hidden": true`
 and add a formula: `"formulas": [{"name": "pct", "expr": "100 * busy"}]`.
 
 Save it live with one request; tiny-eye validates the whole dashboard and writes
@@ -123,7 +124,8 @@ curl -s -X PUT http://127.0.0.1:7070/api/v1/dashboards/<id> -H 'content-type: ap
 ```
 
 A `400` lists every problem with its path (for example `panels[2].query.queries[0].fn`); fix and
-resend. Then give the user the link `http://127.0.0.1:7070/#/d/<id>`. Use time ranges like
+resend. When the save has answered, and not in the same step, open the dashboard for the user with
+`get_dashboard`, and give the link `http://127.0.0.1:7070/#/d/<id>`. Use time ranges like
 `-15m` with steps of `15s` so the panels show the last minutes clearly.
 
 ## Acting on the machine

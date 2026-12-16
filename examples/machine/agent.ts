@@ -10,7 +10,9 @@ const ENDPOINT = (process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? "http://127.0.0.1:7
 const NAME = process.env.MACHINE_NAME ?? os.hostname().replace(/\.local$/, "");
 const INTERVAL = Number(process.env.MACHINE_INTERVAL ?? 5) * 1000;
 const TOP = Number(process.env.MACHINE_TOP ?? 8);
-const ONLY_MINE = process.env.MACHINE_PROCESSES === "user";
+const PROCESSES = process.env.MACHINE_PROCESSES ?? "all";
+const ONLY_MINE = PROCESSES === "user";
+const NAMES = PROCESSES === "all" || ONLY_MINE ? null : new Set(PROCESSES.split(",").map(n => n.trim()));
 const START_NS = `${BigInt(Date.now()) * 1_000_000n}`;
 // Every command gets a timeout, so one slow tool never stalls the samples.
 const run = (cmd: string, args: string[]) =>
@@ -116,7 +118,7 @@ function processes(): Proc[] {
         }
       );
     })
-    .filter((p): p is Proc => p !== null && p.pid !== String(process.pid))
+    .filter((p): p is Proc => p !== null && p.pid !== String(process.pid) && (!NAMES || NAMES.has(p.name)))
     .sort((a, b) => b.cpu - a.cpu)
     .slice(0, TOP);
 }

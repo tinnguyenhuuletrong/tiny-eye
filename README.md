@@ -67,9 +67,10 @@ Then ask "which route has the worst p99 right now, and why?".
 **Let an assistant run your machine.** In [`examples/machine`](examples/machine), an assistant
 ([tiny-assistant](https://github.com/tinnguyenhuuletrong/tiny-assistant) or Claude Code) starts a
 metrics agent for this computer, builds its dashboard in tiny-eye, then finds and stops a runaway
-process ([guide](docs/examples/assistant-machine.md)):
+process ([guide](docs/examples/assistant-machine.md)). tiny-assistant shows tiny-eye's charts in the
+chat, with a working time range:
 
-<img src="docs/assets/assistant-machine.gif" alt="tiny-assistant on the left builds a dashboard in tiny-eye on the right, then finds and stops runaway processes" width="100%">
+<img src="docs/assets/assistant-machine.gif" alt="tiny-assistant on the left builds a dashboard and shows it live in the chat, tiny-eye on the right shows the same data; then the assistant finds and stops runaway processes" width="100%">
 
 ## How it works
 
