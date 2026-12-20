@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@opentelemetry/api": "1.10.0",
-    "@opentelemetry/exporter-logs-otlp-grpc": "0.302.0",
+    "@opentelemetry/exporter-logs-otlp-grpc": "0.303.0",
     "@opentelemetry/exporter-logs-otlp-proto": "0.302.0",
     "@opentelemetry/exporter-metrics-otlp-grpc": "0.302.0",
     "@opentelemetry/exporter-metrics-otlp-proto": "0.302.0",
