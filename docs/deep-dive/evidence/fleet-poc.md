@@ -1,6 +1,6 @@
 # Share-nothing fleet — proof of concept
 
-> **Run:** 2026-12-14 18:39 UTC · commit `e62b54c168` · GitHub Actions, `ubuntu24` 20261129.29.1 runner ([run 49355503427](https://github.com/tinnguyenhuuletrong/tiny-eye/actions/runs/49355503427)) · 4 logical CPUs (AMD EPYC 7763 64-Core Processor), 16 GB RAM, linux
+> **Run:** 2026-12-21 09:58 UTC · commit `160473c6dc` · GitHub Actions, `ubuntu24` 20261129.29.1 runner ([run 50773779566](https://github.com/tinnguyenhuuletrong/tiny-eye/actions/runs/50773779566)) · 4 logical CPUs (AMD EPYC 9V45 96-Core Processor), 16 GB RAM, linux
 
 Every node keeps its own DuckLake catalog and object prefix and publishes a copy of its catalog; a read-only viewer attaches all copies and queries them as one. Compared against a baseline node that holds every region's data in one catalog. Storage: MinIO on the same host (S3 API, ~1 ms per request). DuckDB v2.0.1.
 
@@ -12,9 +12,9 @@ Every node keeps its own DuckLake catalog and object prefix and publishes a copy
 
 | Node | Copy ms | Gzip ms | PUT ms (both) | Snapshot bytes | Gzipped bytes |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| region-0 | 33 | 2 | 25 | 5255168 | 43276 |
-| region-1 | 35 | 2 | 27 | 5255168 | 43300 |
-| region-2 | 34 | 2 | 24 | 5255168 | 43292 |
+| region-0 | 41 | 1 | 36 | 5255168 | 43325 |
+| region-1 | 30 | 1 | 30 | 5255168 | 43263 |
+| region-2 | 39 | 1 | 37 | 5255168 | 43217 |
 
 ## Viewer: attach and refresh (3 snapshots)
 
@@ -22,12 +22,12 @@ The viewer reaches object storage through a TCP proxy that delays each direction
 
 | Round trip | Mode | First download ms | First attach + views ms | Refresh download ms | Refresh attach + swap ms |
 | ---: | :--- | ---: | ---: | ---: | ---: |
-| 0 ms | attached from object storage | — | 140 | — | 137 |
-| 0 ms | downloaded, attached locally | 26 | 95 | 16 | 97 |
-| 50 ms | attached from object storage | — | 1723 | — | 1722 |
-| 50 ms | downloaded, attached locally | 183 | 101 | 174 | 97 |
-| 150 ms | attached from object storage | — | 4741 | — | 4743 |
-| 150 ms | downloaded, attached locally | 484 | 100 | 478 | 100 |
+| 0 ms | attached from object storage | — | 93 | — | 85 |
+| 0 ms | downloaded, attached locally | 16 | 62 | 9 | 63 |
+| 50 ms | attached from object storage | — | 1664 | — | 1665 |
+| 50 ms | downloaded, attached locally | 174 | 72 | 167 | 66 |
+| 150 ms | attached from object storage | — | 4676 | — | 4672 |
+| 150 ms | downloaded, attached locally | 477 | 64 | 464 | 63 |
 
 ## Queries: viewer against the baseline node
 
@@ -35,27 +35,27 @@ Every query ran on the baseline node (one catalog with every region's data, next
 
 | Query | Rows | GETs, caches off: baseline / viewer | Baseline p50 ms | 0 ms, remote: first / p50 | 0 ms, downloaded: first / p50 | 50 ms, remote: first / p50 | 50 ms, downloaded: first / p50 | 150 ms, remote: first / p50 | 150 ms, downloaded: first / p50 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `sum by (job) (rate(http_requests_total[5m]))` | 3510 | 46 / 84 | 1029.2 | 1228 / 1032 | 1206 / 1035 | 2236 / 1042 | 1479 / 1048 | 4275 / 1048 | 2041 / 1032 |
-| `topk(10, sum by (route) (rate(…[5m])))` | 3510 | 46 / 84 | 1008.8 | 1062 / 1043 | 1053 / 1040 | 1927 / 1041 | 1925 / 1051 | 3406 / 1046 | 3405 / 1036 |
-| `error ratio formula (2 queries)` | 1053 | 92 / 168 | 1170.3 | 1112 / 1202 | 1108 / 1201 | 1863 / 1211 | 1916 / 1212 | 3428 / 1218 | 3319 / 1209 |
-| `histogram_quantile(0.99, … by (job, le))` | 3510 | 46 / 84 | 284.5 | 374 / 295 | 375 / 301 | 1165 / 302 | 1149 / 297 | 2628 / 296 | 2625 / 294 |
-| `max by (job) (gauge)` | 3510 | 46 / 84 | 189.2 | 217 / 198 | 220 / 195 | 880 / 199 | 886 / 201 | 2206 / 201 | 2211 / 205 |
-| `one series: rate(…{instance="10.0.0.1:9100"})` | 1053 | 38 / 101 | 45.0 | 74 / 64 | 78 / 64 | 778 / 66 | 755 / 65 | 2081 / 67 | 2089 / 65 |
-| `table: sum by (code) (increase(…[$__range]))` | 2 | 46 / 84 | 693.3 | 777 / 709 | 774 / 705 | 1551 / 708 | 1497 / 711 | 3071 / 715 | 2907 / 707 |
-| `trace by id, present` | 6 | 15 / 14 | 20.8 | 44 / 33 | 44 / 32 | 203 / 34 | 203 / 33 | 505 / 33 | 507 / 33 |
-| `trace by id, absent` | 0 | 2 / 6 | 16.2 | 38 / 30 | 37 / 29 | 202 / 31 | 202 / 29 | 507 / 30 | 502 / 31 |
+| `sum by (job) (rate(http_requests_total[5m]))` | 3510 | 44 / 78 | 640.7 | 738 / 610 | 719 / 591 | 1738 / 612 | 982 / 617 | 3776 / 618 | 1572 / 642 |
+| `topk(10, sum by (route) (rate(…[5m])))` | 3510 | 44 / 78 | 612.3 | 623 / 622 | 612 / 614 | 1282 / 627 | 1278 / 638 | 2668 / 625 | 2669 / 624 |
+| `error ratio formula (2 queries)` | 1053 | 88 / 156 | 738.4 | 648 / 729 | 679 / 734 | 1337 / 730 | 1291 / 735 | 3015 / 741 | 2672 / 763 |
+| `histogram_quantile(0.99, … by (job, le))` | 3510 | 44 / 78 | 163.4 | 250 / 175 | 249 / 178 | 853 / 178 | 940 / 176 | 2188 / 183 | 2180 / 181 |
+| `max by (job) (gauge)` | 3510 | 44 / 78 | 114.0 | 131 / 118 | 136 / 125 | 720 / 121 | 697 / 126 | 1811 / 125 | 1815 / 123 |
+| `one series: rate(…{instance="10.0.0.1:9100"})` | 1053 | 38 / 97 | 29.2 | 51 / 40 | 50 / 41 | 617 / 41 | 620 / 41 | 1725 / 44 | 1728 / 41 |
+| `table: sum by (code) (increase(…[$__range]))` | 2 | 44 / 78 | 468.4 | 459 / 419 | 468 / 452 | 1131 / 441 | 1166 / 441 | 2467 / 499 | 2310 / 447 |
+| `trace by id, present` | 6 | 15 / 14 | 13.4 | 31 / 22 | 32 / 22 | 188 / 21 | 205 / 22 | 494 / 22 | 493 / 22 |
+| `trace by id, absent` | 0 | 2 / 6 | 9.7 | 27 / 19 | 31 / 20 | 188 / 20 | 188 / 19 | 487 / 20 | 486 / 20 |
 
 ## Freshness: one new sample from region-0 to the viewer (no added round trip)
 
 | Step | ms |
 | :--- | ---: |
-| Flush (Parquet + PUT + envelope) | 19 |
-| Checkpoint (register in the node's catalog) | 46 |
-| Publish: copy catalog + gzip | 35 |
-| Publish: PUT | 24 |
-| Viewer refresh: download 3 snapshots | 16 |
-| Viewer refresh: attach + swap views | 109 |
-| **Work on the path** | **248** |
+| Flush (Parquet + PUT + envelope) | 14 |
+| Checkpoint (register in the node's catalog) | 32 |
+| Publish: copy catalog + gzip | 30 |
+| Publish: PUT | 37 |
+| Viewer refresh: download 3 snapshots | 15 |
+| Viewer refresh: attach + swap views | 77 |
+| **Work on the path** | **204** |
 
 Visible on the viewer before: no; after: yes. The lag a user sees is set by the intervals, not this work: at most `flush_interval` + `checkpoint_interval` + publish interval + viewer refresh interval.
 
@@ -64,12 +64,12 @@ Visible on the viewer before: no; after: yes. The lag a user sees is set by the 
 
 | After | Files in catalog | DuckLake snapshots | Snapshot bytes | Gzipped bytes | Copy + gzip ms | PUT ms | Viewer refresh ms |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 flushes | 11 | 17 | 5255168 | 43718 | 51 | 26 | 126 |
-| 60 flushes | 131 | 77 | 5255168 | 52135 | 35 | 25 | 156 |
-| 120 flushes | 251 | 137 | 5255168 | 59079 | 36 | 25 | 127 |
-| 180 flushes | 371 | 197 | 5255168 | 65391 | 35 | 25 | 131 |
-| 240 flushes | 491 | 257 | 5255168 | 73062 | 41 | 24 | 128 |
-| then compaction + snapshot expiry | 9 | 1 | 4993024 | 47183 | 56 | 24 | 139 |
+| 0 flushes | 11 | 17 | 5255168 | 43670 | 54 | 36 | 84 |
+| 60 flushes | 131 | 77 | 5255168 | 52272 | 40 | 29 | 84 |
+| 120 flushes | 251 | 137 | 5255168 | 59088 | 34 | 37 | 97 |
+| 180 flushes | 371 | 197 | 5255168 | 65416 | 41 | 33 | 83 |
+| 240 flushes | 491 | 257 | 5255168 | 73030 | 39 | 36 | 86 |
+| then compaction + snapshot expiry | 10 | 1 | 4993024 | 47409 | 29 | 31 | 85 |
 
 Reproduce: `make fleet-poc` (MinIO) or `cargo run --release -p server --bin tiny-eye-fleet` (local disk). One run on one machine, under whatever else the machine was doing; compare the viewer with the baseline of the same run.
 
